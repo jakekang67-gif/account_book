@@ -818,7 +818,15 @@ export default function Home() {
       const { rows, error } = await loadRecurringExpenses();
       if (cancelled || error) return;
 
-      // 합계/완료/잔액용 — 지출 내역을 함께 읽어 채팅 통계와 같은 기준으로 맞춤
+      // 알림의 완료/잔액이 맞게 나오도록, 먼저 정기 반영 후 지출을 읽음
+      const applied = await applyDueRecurringExpenses(
+        koreaToday().slice(0, 7),
+      );
+      if (cancelled) return;
+      if (applied.error) setRecurringError(applied.error);
+      await loadExpenses();
+      if (cancelled) return;
+
       const { data: expenseData } = await supabase
         .from("expenses")
         .select("date, amount, category, subcategory, description");

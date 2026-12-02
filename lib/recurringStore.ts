@@ -427,7 +427,11 @@ async function dedupeRecurringMarkerInMonth(
   return { keptId: keeper.id as number, removed, error: null };
 }
 
-/** 메뉴 정기 템플릿과 수동 지출이 같은 건인지 */
+/**
+ * 메뉴 정기 템플릿과 수동 지출이 같은 건인지.
+ * 이름이 유사하고 금액이 같을 때만 동일 정기로 봄.
+ * (같은 분류·금액만으로 합치지 않음 — 예: 강태현 생일 ≠ 어머니 용돈)
+ */
 function expenseMatchesRecurringTemplate(
   expense: {
     description: string;
@@ -442,14 +446,11 @@ function expenseMatchesRecurringTemplate(
     subcategory: string;
   },
 ) {
-  if (recurringDescriptionsSimilar(expense.description, template.description)) {
-    return true;
-  }
-  // 이름 표기가 달라도 같은 달·같은 금액·같은 분류면 동일 정기로 봄
   if (Number(expense.amount) !== Number(template.amount)) return false;
-  const cat = (expense.category ?? "").trim();
-  const sub = (expense.subcategory ?? "").trim();
-  return cat === template.category.trim() && sub === template.subcategory.trim();
+  return recurringDescriptionsSimilar(
+    expense.description,
+    template.description,
+  );
 }
 
 /**
