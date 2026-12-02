@@ -82,7 +82,9 @@ import {
   saveRecurringExpense,
   saveRecurringThisAndFuture,
   saveRecurringThisMonthOnly,
+  parseRecurringUntilDay,
   sumRecurringExpenseTemplates,
+  sumRecurringScheduledInDateRange,
   summarizeTaggedRecurringExpenses,
   type RecurringExpense,
 } from "@/lib/recurringStore";
@@ -2146,16 +2148,54 @@ export default function Home() {
         // 합계 = 메뉴 정기 지출「총 합계」와 동일(활성 템플릿 합)
         const templateLoad = await loadRecurringExpenses();
         if (templateLoad.error) setRecurringError(templateLoad.error);
-        const planned = sumRecurringExpenseTemplates(templateLoad.rows, {
-          category: categoryFilter,
-          subcategory: subcategoryFilter,
-          allowedCategories,
-        }).total;
-        const remaining = Math.max(0, planned - completed);
 
         const filterLabel = subcategoryFilter
           ? `${categoryFilter}_${subcategoryFilter}`
           : categoryFilter;
+        const filterOpts = {
+          category: categoryFilter,
+          subcategory: subcategoryFilter,
+          allowedCategories,
+        };
+
+        // 「25일까지」→ 반영 기준일 다음날~해당일 예정분만
+        const untilDay = parseRecurringUntilDay(text);
+        if (untilDay != null) {
+          const [y, m] = monthKey.split("-").map(Number);
+          const lastDay = new Date(y, m, 0).getDate();
+          const cappedDay = Math.min(untilDay, lastDay);
+          const untilDate = `${monthKey}-${String(cappedDay).padStart(2, "0")}`;
+          if (untilDate <= reflect) {
+            pushAssistant(
+              `${formatMonthLabel(monthKey)} ${cappedDay}일까지는 이미 지난 구간이라, 앞으로 나갈 고정 지출 예정이 없어요.`,
+            );
+            return;
+          }
+          const upcoming = sumRecurringScheduledInDateRange(
+            templateLoad.rows,
+            monthKey,
+            reflect,
+            untilDate,
+            filterOpts,
+          );
+          const rangeTitle = filterLabel
+            ? `${formatMonthLabel(monthKey)} ${filterLabel} 고정 지출`
+            : `${formatMonthLabel(monthKey)} 고정 지출`;
+          pushAssistant(
+            [
+              rangeTitle,
+              `- ${cappedDay}일까지 지출 예정 : ${formatAmount(upcoming.total)}원`,
+              `(오늘 반영분 이후 ~ ${cappedDay}일 예정분)`,
+            ].join("\n"),
+          );
+          return;
+        }
+
+        const planned = sumRecurringExpenseTemplates(
+          templateLoad.rows,
+          filterOpts,
+        ).total;
+        const remaining = Math.max(0, planned - completed);
 
         if (planned === 0 && completed === 0) {
           pushAssistant(

@@ -763,6 +763,62 @@ type TaggedExpenseLike = {
 };
 
 /**
+ * 「25일까지」「앞으로 25일까지」처럼 마감 일을 질문에서 읽습니다.
+ * 없으면 null.
+ */
+export function parseRecurringUntilDay(text: string): number | null {
+  const m = text.trim().match(/(\d{1,2})\s*일\s*까지/);
+  if (!m) return null;
+  const day = Number(m[1]);
+  if (!Number.isFinite(day) || day < 1 || day > 31) return null;
+  return day;
+}
+
+/**
+ * 이번 달 정기 지출 중 afterDate 초과 ~ untilDate 이하에 예정된 금액 합.
+ * (예: 반영 기준일 다음날부터 25일까지 나갈 예정분)
+ */
+export function sumRecurringScheduledInDateRange(
+  templates: RecurringExpense[],
+  monthKey: string,
+  afterDate: string,
+  untilDate: string,
+  options?: {
+    category?: string | null;
+    subcategory?: string | null;
+    allowedCategories?: Set<string> | null;
+  },
+) {
+  let total = 0;
+  let count = 0;
+  for (const row of templates) {
+    if (!row.active) continue;
+    if (isIncomeCategory(row.category)) continue;
+    if (options?.category && row.category !== options.category) continue;
+    if (options?.subcategory && row.subcategory !== options.subcategory) {
+      continue;
+    }
+    if (
+      options?.allowedCategories &&
+      !options.allowedCategories.has(row.category)
+    ) {
+      continue;
+    }
+    const months = intervalMonthsForRecurring(
+      row.start_date,
+      row.interval_months,
+      monthKey,
+    );
+    if (!months.includes(monthKey)) continue;
+    const date = recurringDateForMonth(row.start_date, monthKey);
+    if (date <= afterDate || date > untilDate) continue;
+    total += row.amount;
+    count += 1;
+  }
+  return { total, count };
+}
+
+/**
  * 메뉴 정기 지출「총 합계」와 같은 기준: 활성 정기 지출 템플릿 금액 합.
  */
 export function sumRecurringExpenseTemplates(
