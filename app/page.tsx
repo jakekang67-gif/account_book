@@ -2520,31 +2520,16 @@ export default function Home() {
         {/* 지출 합계 + 지출 내역 (목록은 시트에서) */}
         <section className="shrink-0 border-b border-[#9ec0e8] bg-[#d4e8ff] px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <div className="flex min-w-0 items-baseline gap-2">
-                <p className="text-[12px] font-medium text-[#4a6a8a]">
-                  {currentMonth
-                    ? `${formatMonthLabel(currentMonth)} 지출`
-                    : "지출 내역"}
-                </p>
-                <p className="text-[12px] tabular-nums text-[#1d1d1f] [font-feature-settings:'zero'_0]">
-                  합계 {formatAmount(total)}
-                  <span className="ml-0.5 text-[#86868b]">원</span>
-                </p>
-              </div>
-              {balanceSnapshot && (
-                <button
-                  type="button"
-                  onClick={() => setBankBalanceOpen(true)}
-                  className="w-fit text-left text-[11px] tabular-nums text-[#4a6a8a] [font-feature-settings:'zero'_0] hover:underline"
-                >
-                  통장{" "}
-                  {formatAmount(
-                    estimateBalance(balanceSnapshot, occurredExpenses),
-                  )}
-                  원
-                </button>
-              )}
+            <div className="flex min-w-0 items-baseline gap-2">
+              <p className="text-[12px] font-medium text-[#4a6a8a]">
+                {currentMonth
+                  ? `${formatMonthLabel(currentMonth)} 지출`
+                  : "지출 내역"}
+              </p>
+              <p className="text-[12px] tabular-nums text-[#1d1d1f] [font-feature-settings:'zero'_0]">
+                합계 {formatAmount(total)}
+                <span className="ml-0.5 text-[#86868b]">원</span>
+              </p>
             </div>
             <button
               type="button"
@@ -2975,6 +2960,12 @@ export default function Home() {
                   expense={thisMonthSpent}
                   totalIncome={totalIncomeAll}
                   totalExpense={totalExpenseAll}
+                  estimatedBalance={
+                    balanceSnapshot
+                      ? estimateBalance(balanceSnapshot, occurredExpenses)
+                      : null
+                  }
+                  onOpenBalance={() => setBankBalanceOpen(true)}
                 />
               )
             ) : loadingExpenses ? (

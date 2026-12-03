@@ -13,6 +13,10 @@ type MonthIncomeExpenseSheetProps = {
   totalIncome: number;
   /** 전체 기간 지출 합 */
   totalExpense: number;
+  /** 추정 잔액 (없으면 행에서 맞추기 유도) */
+  estimatedBalance?: number | null;
+  /** 추정 잔액 탭 시 잔액 맞추기 시트 */
+  onOpenBalance?: () => void;
   onClose?: () => void;
   /** inline: 월별 탭용 (닫기 버튼 없음) */
   variant?: "modal" | "inline";
@@ -33,12 +37,16 @@ function ResultTable({
   expense,
   totalIncome,
   totalExpense,
+  estimatedBalance,
+  onOpenBalance,
 }: {
   month: string;
   income: number;
   expense: number;
   totalIncome: number;
   totalExpense: number;
+  estimatedBalance?: number | null;
+  onOpenBalance?: () => void;
 }) {
   const hasIncome = income > 0;
   const incomeValue = hasIncome ? income : 0;
@@ -49,6 +57,8 @@ function ResultTable({
   const totalResult = hasTotalIncome
     ? totalIncome - totalExpense
     : -totalExpense;
+  const hasBalance =
+    estimatedBalance != null && Number.isFinite(estimatedBalance);
 
   return (
     <>
@@ -99,7 +109,7 @@ function ResultTable({
               {formatSigned(monthlyResult)}
             </td>
           </tr>
-          <tr className="bg-white">
+          <tr className="border-b border-black/5 bg-white">
             <th
               scope="row"
               className="px-3.5 py-3 text-left font-semibold text-[#1d1d1f]"
@@ -114,12 +124,47 @@ function ResultTable({
               {formatSigned(totalResult)}
             </td>
           </tr>
+          <tr className="bg-[#f5f5f7]">
+            <th
+              scope="row"
+              className="px-3.5 py-3 text-left font-semibold text-[#1d1d1f]"
+            >
+              {onOpenBalance ? (
+                <button
+                  type="button"
+                  onClick={onOpenBalance}
+                  className="text-left font-semibold text-[#1d1d1f] hover:underline"
+                >
+                  추정 잔액
+                </button>
+              ) : (
+                "추정 잔액"
+              )}
+            </th>
+            <td className="px-3.5 py-3 text-right font-semibold tabular-nums text-[#1d1d1f] [font-feature-settings:'zero'_0]">
+              {onOpenBalance ? (
+                <button
+                  type="button"
+                  onClick={onOpenBalance}
+                  className="w-full text-right font-semibold tabular-nums text-[#1d1d1f] [font-feature-settings:'zero'_0] hover:underline"
+                >
+                  {hasBalance ? `${formatAmount(estimatedBalance)}원` : "맞추기"}
+                </button>
+              ) : hasBalance ? (
+                `${formatAmount(estimatedBalance)}원`
+              ) : (
+                "—"
+              )}
+            </td>
+          </tr>
         </tbody>
       </table>
 
       <p className="mt-3 text-[12px] leading-relaxed text-[#86868b]">
         수입은 고정 수입·일반 수입을 합산한 금액입니다.
         {!hasIncome && " 이번 달 수입 내역이 없어 지출을 마이너스로 표시합니다."}
+        {" "}
+        추정 잔액은 맞춘 기준 금액에 이후 수입·지출을 반영한 값입니다.
       </p>
     </>
   );
@@ -133,6 +178,8 @@ export function MonthIncomeExpenseSheet({
   expense,
   totalIncome,
   totalExpense,
+  estimatedBalance = null,
+  onOpenBalance,
   onClose,
   variant = "modal",
 }: MonthIncomeExpenseSheetProps) {
@@ -146,6 +193,8 @@ export function MonthIncomeExpenseSheet({
           expense={expense}
           totalIncome={totalIncome}
           totalExpense={totalExpense}
+          estimatedBalance={estimatedBalance}
+          onOpenBalance={onOpenBalance}
         />
       </div>
     );
@@ -173,6 +222,8 @@ export function MonthIncomeExpenseSheet({
           expense={expense}
           totalIncome={totalIncome}
           totalExpense={totalExpense}
+          estimatedBalance={estimatedBalance}
+          onOpenBalance={onOpenBalance}
         />
 
         <div className="mt-4">

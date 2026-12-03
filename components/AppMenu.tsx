@@ -130,7 +130,7 @@ export function AppMenu({
                 }}
                 className="w-full px-3 py-2.5 text-left text-[14px] text-[#1d1d1f] hover:bg-[#f5f5f7]"
               >
-                통장 잔액
+                추정 잔액
               </button>
             </li>
             <li>

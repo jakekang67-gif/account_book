@@ -112,10 +112,10 @@ export function BankBalanceSheet({
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <h2 className="text-[17px] font-semibold text-[#1d1d1f]">
-              통장 잔액
+              추정 잔액
             </h2>
             <p className="mt-1 text-[13px] leading-relaxed text-[#86868b]">
-              지금 통장에 있는 금액을 입력하면, 그 이후 지출·수입이 자동으로
+              지금 가지고 있는 금액을 입력하면, 그 이후 지출·수입이 자동으로
               반영됩니다.
             </p>
           </div>
@@ -136,7 +136,7 @@ export function BankBalanceSheet({
           <>
             <div className="mb-5 rounded-2xl bg-[#f5f5f7] px-4 py-4">
               <p className="text-[12px] font-medium text-[#86868b]">
-                추정 통장 잔액
+                추정 잔액
               </p>
               {estimated === null ? (
                 <p className="mt-2 text-[15px] text-[#86868b]">
@@ -163,7 +163,7 @@ export function BankBalanceSheet({
                 htmlFor="bank-balance"
                 className="block text-[13px] font-medium text-[#1d1d1f]"
               >
-                지금 통장 잔액 맞추기
+                지금 잔액 맞추기
               </label>
               <input
                 id="bank-balance"
