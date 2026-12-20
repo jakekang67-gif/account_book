@@ -1,6 +1,5 @@
 import {
   isRecurringExpenseDescription,
-  koreaDateString,
   koreaHour,
   koreaRecurringReflectDate,
   koreaToday,
@@ -109,8 +108,81 @@ function formatWon(n: number) {
 type MonthProgress = {
   planned: number;
   completed: number;
+  /** 아직 내역에 없어도, 알림 대상일까지 나갈 것으로 보는 금액 */
+  scheduled: number;
   remaining: number;
 };
+
+/** YYYY-MM-DD 에 일수를 더합니다. */
+function addDays(date: string, delta: number) {
+  const [y, m, d] = date.split("-").map(Number);
+  const next = new Date(y, m - 1, d + delta);
+  const yy = next.getFullYear();
+  const mm = String(next.getMonth() + 1).padStart(2, "0");
+  const dd = String(next.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+type ExpenseLike = {
+  date: string;
+  amount: number;
+  category: string | null;
+  subcategory?: string | null;
+  description: string;
+};
+
+/**
+ * 완료 합계에 이미 들어간 고정 항목인지.
+ * 내일 날짜로 미리 들어간 건은 완료에 안 잡히므로, 예정으로 남겨 잔액에서 뺍니다.
+ */
+function isCountedInCompleted(
+  row: RecurringExpense,
+  dueDate: string,
+  expenses: ExpenseLike[],
+  today: string,
+  reflect: string,
+) {
+  const marker = `[정기#${row.id}]`;
+  const monthKey = dueDate.slice(0, 7);
+  return expenses.some((item) => {
+    const description = item.description.trim();
+    if (!description.startsWith(marker)) return false;
+    if (!item.date.startsWith(monthKey)) return false;
+    if (item.date > today) return false;
+    if (isRecurringExpenseDescription(description) && item.date > reflect) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * 알림 대상일까지 도래하지만 아직 반영되지 않은 고정 지출·수입 합.
+ * 하루 전 알림에서는 내일 나갈 금액을 잔액에서 미리 뺍니다.
+ */
+function sumUnreflectedDueThrough(
+  templates: RecurringExpense[],
+  expenses: ExpenseLike[],
+  monthKey: string,
+  throughDate: string,
+  income: boolean,
+  today: string,
+  reflect: string,
+) {
+  let total = 0;
+  for (const row of templates) {
+    if (row.active === false) continue;
+    const rowIncome = isFixedIncomeRow(row);
+    if (income !== rowIncome) continue;
+    const due = recurringDateForMonth(row.start_date, monthKey);
+    if (due.slice(0, 7) !== monthKey) continue;
+    if (due > throughDate) continue;
+    if (!isRecurringDueOnDate(row, due)) continue;
+    if (isCountedInCompleted(row, due, expenses, today, reflect)) continue;
+    total += row.amount;
+  }
+  return total;
+}
 
 /** 채팅 통계와 동일: 합계(메뉴)=템플릿 합, 완료=10시 기준 반영분 */
 export function computeRecurringMonthProgress(
@@ -127,12 +199,15 @@ export function computeRecurringMonthProgress(
     today?: string;
     reflectDate?: string;
     income?: boolean;
+    /** 이 날짜까지 예정된 미반영 금액을 잔액에서 미리 차감 */
+    assumeDueThrough?: string;
   },
 ): MonthProgress {
   const today = options?.today ?? koreaToday();
   const monthKey = options?.monthKey ?? today.slice(0, 7);
   const reflect = options?.reflectDate ?? koreaRecurringReflectDate();
   const income = options?.income === true;
+  const assumeDueThrough = options?.assumeDueThrough;
 
   const planned = income
     ? templates
@@ -157,10 +232,23 @@ export function computeRecurringMonthProgress(
     income ? "income" : "expense",
   ).total;
 
+  const scheduled = assumeDueThrough
+    ? sumUnreflectedDueThrough(
+        templates,
+        expenses,
+        monthKey,
+        assumeDueThrough,
+        income,
+        today,
+        reflect,
+      )
+    : 0;
+
   return {
     planned,
     completed,
-    remaining: Math.max(0, planned - completed),
+    scheduled,
+    remaining: Math.max(0, planned - completed - scheduled),
   };
 }
 
@@ -171,13 +259,18 @@ function formatProgressBlock(
 ) {
   const kindLabel = income ? "고정 수입" : "고정 지출";
   const doneLabel = income ? "수입 완료" : "지출 완료";
+  const schedLabel = income ? "수입 예정" : "지출 예정";
   const remLabel = income ? "수입 잔액" : "지출 잔액";
-  return [
+  const lines = [
     `${formatMonthLabel(monthKey)} ${kindLabel}`,
     `- 합계 금액 : ${formatWon(progress.planned)}원`,
     `- ${doneLabel} : ${formatWon(progress.completed)}원`,
-    `- ${remLabel} : ${formatWon(progress.remaining)}원`,
-  ].join("\n");
+  ];
+  if (progress.scheduled > 0) {
+    lines.push(`- ${schedLabel} : ${formatWon(progress.scheduled)}원`);
+  }
+  lines.push(`- ${remLabel} : ${formatWon(progress.remaining)}원`);
+  return lines.join("\n");
 }
 
 export function buildEveReminderMessage(
@@ -227,31 +320,24 @@ export function collectRecurringReminders(
   const hour = options?.hour ?? koreaHour();
   if (hour < RECURRING_REMIND_HOUR) return [];
 
-  const tomorrow = koreaDateString(1);
+  const tomorrow = addDays(today, 1);
   const active = rows.filter((r) => r.active !== false);
   const expenses = options?.expenses ?? [];
   const reflectDate = options?.reflectDate ?? koreaRecurringReflectDate();
-  const monthKey = today.slice(0, 7);
-
-  const expenseProgress = computeRecurringMonthProgress(active, expenses, {
-    monthKey,
-    today,
-    reflectDate,
-    income: false,
-  });
-  const incomeProgress = computeRecurringMonthProgress(active, expenses, {
-    monthKey,
-    today,
-    reflectDate,
-    income: true,
-  });
 
   const out: RecurringReminder[] = [];
 
   for (const row of active) {
     const income = isFixedIncomeRow(row);
-    const progress = income ? incomeProgress : expenseProgress;
     if (isRecurringDueOnDate(row, tomorrow)) {
+      // 하루 전: 내일 나갈 금액까지 지출·수입된 것으로 보고 잔액 계산
+      const progress = computeRecurringMonthProgress(active, expenses, {
+        monthKey: tomorrow.slice(0, 7),
+        today,
+        reflectDate,
+        income,
+        assumeDueThrough: tomorrow,
+      });
       out.push({
         kind: "eve",
         row,
@@ -260,6 +346,14 @@ export function collectRecurringReminders(
       });
     }
     if (isRecurringDueOnDate(row, today)) {
+      // 당일: 오늘 나갈 금액이 아직 반영 전이면 잔액에서 미리 차감
+      const progress = computeRecurringMonthProgress(active, expenses, {
+        monthKey: today.slice(0, 7),
+        today,
+        reflectDate,
+        income,
+        assumeDueThrough: today,
+      });
       out.push({
         kind: "day",
         row,
