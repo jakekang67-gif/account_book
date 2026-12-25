@@ -440,6 +440,11 @@ export default function Home() {
   const [monthlyKind, setMonthlyKind] = useState<
     "expense" | "income" | "result"
   >("expense");
+  /** 월별 목록에서 연 그달 세부 내역 */
+  const [monthlyDetail, setMonthlyDetail] = useState<{
+    month: string;
+    kind: "expense" | "income";
+  } | null>(null);
   /** 정기 항목 반영 기준일 (오전 10시) — 1분마다 갱신 */
   const [recurringReflectDate, setRecurringReflectDate] = useState("");
   const [recurringOpen, setRecurringOpen] = useState(false);
@@ -544,6 +549,16 @@ export default function Home() {
     [occurredExpenses, currentMonth],
   );
 
+  /** 월별 목록에서 고른 달의 지출 또는 수입 세부 내역 */
+  const monthlyDetailItems = useMemo(() => {
+    if (!monthlyDetail) return [];
+    return occurredExpenses.filter((item) => {
+      if (monthKeyFromDate(item.date) !== monthlyDetail.month) return false;
+      const income = isIncomeCategory(item.category);
+      return monthlyDetail.kind === "income" ? income : !income;
+    });
+  }, [occurredExpenses, monthlyDetail]);
+
   const thisMonthSpent = useMemo(
     () => thisMonthExpenses.reduce((sum, item) => sum + item.amount, 0),
     [thisMonthExpenses],
@@ -646,6 +661,7 @@ export default function Home() {
   // 월별 탭에 들어올 때마다 항상 지출부터
   useEffect(() => {
     if (tab === "monthly") setMonthlyKind("expense");
+    else setMonthlyDetail(null);
   }, [tab]);
 
   // 환영 안내: 이 세션에서 아직 안 보여줬을 때만 (다른 앱 갔다 와도 재표시 안 함)
@@ -2917,7 +2933,10 @@ export default function Home() {
             <div className="mb-3 flex rounded-xl bg-[#ebebed] p-1">
               <button
                 type="button"
-                onClick={() => setMonthlyKind("expense")}
+                onClick={() => {
+                  setMonthlyKind("expense");
+                  setMonthlyDetail(null);
+                }}
                 className={`flex-1 rounded-lg py-2 text-[13px] font-medium transition ${
                   monthlyKind === "expense"
                     ? "bg-white text-[#1d1d1f] shadow-sm"
@@ -2928,7 +2947,10 @@ export default function Home() {
               </button>
               <button
                 type="button"
-                onClick={() => setMonthlyKind("income")}
+                onClick={() => {
+                  setMonthlyKind("income");
+                  setMonthlyDetail(null);
+                }}
                 className={`flex-1 rounded-lg py-2 text-[13px] font-medium transition ${
                   monthlyKind === "income"
                     ? "bg-white text-[#1d1d1f] shadow-sm"
@@ -2939,7 +2961,10 @@ export default function Home() {
               </button>
               <button
                 type="button"
-                onClick={() => setMonthlyKind("result")}
+                onClick={() => {
+                  setMonthlyKind("result");
+                  setMonthlyDetail(null);
+                }}
                 className={`flex-1 rounded-lg py-2 text-[13px] font-medium transition ${
                   monthlyKind === "result"
                     ? "bg-white text-[#1d1d1f] shadow-sm"
@@ -2994,19 +3019,28 @@ export default function Home() {
                 )}
                 <ul className="space-y-2">
                   {monthlyTabRows.map((row) => (
-                    <li
-                      key={row.month}
-                      className="flex items-center justify-between gap-3 rounded-2xl bg-white px-4 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
-                    >
-                      <p className="text-[15px] font-medium text-[#1d1d1f]">
-                        {formatMonthLabel(row.month)}
-                      </p>
-                      <p className="text-[16px] font-medium tabular-nums text-[#1d1d1f] [font-feature-settings:'zero'_0]">
-                        {formatAmount(row.total)}
-                        <span className="ml-0.5 text-[12px] font-normal text-[#86868b]">
-                          원
-                        </span>
-                      </p>
+                    <li key={row.month}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMonthlyDetail({
+                            month: row.month,
+                            kind:
+                              monthlyKind === "income" ? "income" : "expense",
+                          })
+                        }
+                        className="flex w-full items-center justify-between gap-3 rounded-2xl bg-white px-4 py-4 text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+                      >
+                        <p className="text-[15px] font-medium text-[#1d1d1f]">
+                          {formatMonthLabel(row.month)}
+                        </p>
+                        <p className="text-[16px] font-medium tabular-nums text-[#1d1d1f] [font-feature-settings:'zero'_0]">
+                          {formatAmount(row.total)}
+                          <span className="ml-0.5 text-[12px] font-normal text-[#86868b]">
+                            원
+                          </span>
+                        </p>
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -3373,14 +3407,29 @@ export default function Home() {
       />
 
       <PurchaseHistorySheet
-        open={purchaseSheetOpen}
-        items={thisMonthExpenses}
+        open={purchaseSheetOpen || monthlyDetail !== null}
+        items={monthlyDetail ? monthlyDetailItems : thisMonthExpenses}
+        title={
+          monthlyDetail
+            ? `${formatMonthLabel(monthlyDetail.month)} ${
+                monthlyDetail.kind === "income" ? "수입" : "지출"
+              } 내역`
+            : "지출 내역"
+        }
+        emptyLabel={
+          monthlyDetail
+            ? monthlyDetail.kind === "income"
+              ? "이 달 저장된 수입이 없습니다."
+              : "이 달 저장된 지출이 없습니다."
+            : "이번 달 저장된 내역이 없습니다."
+        }
         formatAmount={formatAmount}
         formatCategoryLabel={formatCategoryLabel}
         selectedId={selectedId}
         editingId={editingId}
         onClose={() => {
           setPurchaseSheetOpen(false);
+          setMonthlyDetail(null);
           cancelEdit();
           setSelectedId(null);
         }}

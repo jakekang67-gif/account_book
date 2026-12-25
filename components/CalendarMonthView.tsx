@@ -155,6 +155,9 @@ export function CalendarMonthView({
   const [editError, setEditError] = useState<string | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
+  /** 달력 찾기 화면 */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   /** 1=다음(왼쪽 밀기), -1=이전(오른쪽 밀기) */
   const [slideDir, setSlideDir] = useState<1 | -1>(1);
   const [slideAnimKey, setSlideAnimKey] = useState(0);
@@ -418,6 +421,53 @@ export function CalendarMonthView({
       .reduce((sum, item) => sum + item.amount, 0);
   }, [detailItems]);
 
+  /** 찾기 결과: 전체 내역에서 찾고, 최신 날짜·큰 id 순 */
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase().replace(/\s+/g, "");
+    if (!q) return [];
+    return items
+      .filter((item) => {
+        const hay = [
+          item.description,
+          formatRecurringDisplayDescription(item.description),
+          displayName(item),
+          item.date,
+          item.category ?? "",
+          item.subcategory ?? "",
+          String(item.amount),
+          formatAmountShort(item.amount),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .replace(/\s+/g, "");
+        return hay.includes(q);
+      })
+      .sort((a, b) => {
+        const byDate = b.date.localeCompare(a.date);
+        if (byDate !== 0) return byDate;
+        return b.id - a.id;
+      });
+  }, [items, searchQuery]);
+
+  function openSearch() {
+    setSearchOpen(true);
+    setSearchQuery("");
+    setSelectedDate(null);
+    setActionItemId(null);
+  }
+
+  function closeSearch() {
+    setSearchOpen(false);
+    setSearchQuery("");
+  }
+
+  /** 찾기 결과를 누르면 그 날짜 내역으로 이동합니다. */
+  function openSearchResult(item: CalendarExpenseItem) {
+    closeSearch();
+    showCopiedDate(item.date);
+    setActionItemId(item.id);
+  }
+
   const cells = useMemo(() => {
     const [y, m] = monthKey.split("-").map(Number);
     const first = new Date(y, m - 1, 1);
@@ -442,6 +492,81 @@ export function CalendarMonthView({
   const gridStyle = {
     gridTemplateRows: `auto repeat(${weekCount}, minmax(0, 1fr))`,
   } satisfies CSSProperties;
+
+  if (searchOpen) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col bg-white px-3 pb-3 pt-2">
+        <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-black/5 pb-2">
+          <h2 className="text-[16px] font-semibold text-[#1d1d1f]">찾기</h2>
+          <button
+            type="button"
+            onClick={closeSearch}
+            className="rounded-lg px-3 py-1.5 text-[13px] font-medium text-[#86868b] hover:bg-[#f5f5f7]"
+          >
+            닫기
+          </button>
+        </div>
+
+        <NoAutofillInput
+          type="search"
+          name="calendar-search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="내용, 분류, 날짜, 금액"
+          autoFocus
+          enterKeyHint="search"
+          className="mb-3 w-full shrink-0 rounded-xl bg-[#f5f5f7] px-3 py-2.5 text-[14px] text-[#1d1d1f] outline-none placeholder:text-[#86868b] focus:bg-[#ebebed]"
+        />
+
+        <ul className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+          {!searchQuery.trim() ? (
+            <li className="rounded-xl bg-[#f5f5f7] px-3 py-6 text-center text-[13px] text-[#86868b]">
+              찾을 단어를 입력해 주세요. 결과는 최신 내역부터 보여 줍니다.
+            </li>
+          ) : searchResults.length === 0 ? (
+            <li className="rounded-xl bg-[#f5f5f7] px-3 py-6 text-center text-[13px] text-[#86868b]">
+              검색 결과가 없습니다.
+            </li>
+          ) : (
+            searchResults.map((item) => {
+              const kind = classifyKind(item);
+              const cat = [item.category, item.subcategory]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => openSearchResult(item)}
+                    className="flex w-full items-start justify-between gap-3 rounded-xl bg-[#f5f5f7] px-3 py-2.5 text-left hover:bg-[#ebebed]"
+                  >
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <p className="truncate text-[14px] font-medium text-[#1d1d1f]">
+                        {formatRecurringDisplayDescription(item.description)}
+                      </p>
+                      <p className="text-[11px] text-[#86868b]">
+                        {item.date}
+                        {cat ? ` · ${cat}` : ""}
+                      </p>
+                    </div>
+                    <p
+                      className="shrink-0 text-[14px] font-medium tabular-nums [font-feature-settings:'zero'_0]"
+                      style={{ color: KIND_COLOR[kind] }}
+                    >
+                      {formatAmountShort(item.amount)}
+                      <span className="ml-0.5 text-[11px] font-normal text-[#86868b]">
+                        원
+                      </span>
+                    </p>
+                  </button>
+                </li>
+              );
+            })
+          )}
+        </ul>
+      </div>
+    );
+  }
 
   if (selectedDate) {
     return (
@@ -828,14 +953,23 @@ export function CalendarMonthView({
         <h2 className="text-[17px] font-semibold tracking-tight text-[#1565c0]">
           {formatMonthLabel(monthKey)}
         </h2>
-        <button
-          type="button"
-          aria-label="다음 달"
-          onClick={() => goMonth(1)}
-          className="px-2 py-1 text-[18px] text-[#1d1d1f] hover:bg-[#f5f5f7]"
-        >
-          ›
-        </button>
+        <div className="flex items-center">
+          <button
+            type="button"
+            onClick={openSearch}
+            className="rounded-lg px-2 py-1 text-[13px] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7]"
+          >
+            찾기
+          </button>
+          <button
+            type="button"
+            aria-label="다음 달"
+            onClick={() => goMonth(1)}
+            className="px-2 py-1 text-[18px] text-[#1d1d1f] hover:bg-[#f5f5f7]"
+          >
+            ›
+          </button>
+        </div>
       </div>
 
       <div className="mb-1 flex shrink-0 flex-wrap justify-center gap-1 px-0.5">
@@ -934,7 +1068,7 @@ export function CalendarMonthView({
       </div>
 
       <p className="mt-auto shrink-0 px-1 pb-1 pt-2 text-center text-[12px] leading-snug text-[#86868b]">
-        날짜를 누르면 그날 내역을 보고, 항목을 누르면 수정하거나 복사할 수 있어요.
+        날짜를 누르면 그날 내역을 보고, 찾기로 과거 내역을 찾을 수 있어요.
       </p>
     </div>
   );

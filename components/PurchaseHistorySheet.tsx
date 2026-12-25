@@ -24,6 +24,10 @@ type PurchaseHistorySheetProps = {
   renderEditForm?: (item: PurchaseHistoryItem) => React.ReactNode;
   selectedId?: number | null;
   editingId?: number | null;
+  /** 시트 제목. 없으면 기존 지출 내역 */
+  title?: string;
+  /** 목록이 비었을 때 문구 */
+  emptyLabel?: string;
 };
 
 /** 지출 내역 전체·검색 */
@@ -38,6 +42,8 @@ export function PurchaseHistorySheet({
   renderEditForm,
   selectedId,
   editingId,
+  title = "지출 내역",
+  emptyLabel = "이번 달 저장된 내역이 없습니다.",
 }: PurchaseHistorySheetProps) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<"all" | "search">("all");
@@ -145,7 +151,7 @@ export function PurchaseHistorySheet({
             id="purchase-history-title"
             className="text-[16px] font-semibold text-[#1d1d1f]"
           >
-            지출 내역
+            {title}
           </h2>
           <button
             type="button"
@@ -203,7 +209,7 @@ export function PurchaseHistorySheet({
           {filtered.length === 0 ? (
             <li className="rounded-2xl bg-[#f5f5f7] px-3 py-6 text-center text-[13px] text-[#86868b]">
               {items.length === 0
-                ? "이번 달 저장된 내역이 없습니다."
+                ? emptyLabel
                 : "검색 결과가 없습니다."}
             </li>
           ) : (
