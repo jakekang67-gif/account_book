@@ -60,6 +60,25 @@ export function isRecurringExpenseDescription(description: string) {
   return /^\[정기(#\d+)?\]/.test(description.trim());
 }
 
+/** 복사 저장용: 고정·복사 표시를 빼고 내용만 남깁니다. */
+export function stripRecurringMarker(description: string) {
+  return description
+    .trim()
+    .replace(/^\[정기#\d+\]\s*/u, "")
+    .replace(/^\[정기\]\s*/u, "")
+    .replace(/^\[고정\]\s*/u, "")
+    .replace(/^\[복사\]\s*/u, "")
+    .trim();
+}
+
+/** `[정기#12] 내용` 에서 고정 항목 id를 읽습니다. 없으면 null */
+export function recurringIdFromDescription(description: string) {
+  const matched = description.trim().match(/^\[정기#(\d+)\]/);
+  if (!matched) return null;
+  const id = Number(matched[1]);
+  return Number.isFinite(id) ? id : null;
+}
+
 /**
  * 목록·채팅 표시용: `[정기#12] 내용` → `[고정] 내용`
  * (DB 마커는 `[정기#id]` 유지 — 표시만 「고정」)
@@ -69,5 +88,6 @@ export function formatRecurringDisplayDescription(description: string) {
     .replace(/^\[정기#\d+\]\s*/u, "[고정] ")
     .replace(/^\[정기\]\s*/u, "[고정] ")
     .replace(/^\[고정\]\s*/u, "[고정] ")
+    .replace(/^\[복사\]\s*/u, "")
     .trim();
 }

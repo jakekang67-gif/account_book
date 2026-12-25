@@ -60,6 +60,7 @@ import {
   isRecurringExpenseDescription,
   koreaRecurringReflectDate,
   koreaToday,
+  stripRecurringMarker,
 } from "@/lib/date";
 import {
   AutofillDecoys,
@@ -79,6 +80,7 @@ import {
   deleteRecurringExpense,
   findAutoAppliedRecurringConflict,
   loadRecurringExpenses,
+  saveCalendarLinkedExpense,
   saveRecurringExpense,
   saveRecurringThisAndFuture,
   saveRecurringThisMonthOnly,
@@ -3233,7 +3235,71 @@ export default function Home() {
               <CalendarMonthView
                 monthKey={calendarMonth}
                 items={occurredExpenses}
+                todayMax={todayMax}
+                fixedMaxDate={recurringReflectDate || todayMax}
                 onMonthChange={setCalendarMonth}
+                onSaveItem={async (input) => {
+                  const fixed = isRecurringExpenseDescription(input.description);
+                  const maxDate = fixed
+                    ? recurringReflectDate || todayMax
+                    : todayMax;
+                  const result = await saveCalendarLinkedExpense({
+                    expenseId: input.id,
+                    date: input.date,
+                    amount: input.amount,
+                    description: input.description,
+                    originalDate: input.originalDate,
+                    maxDate,
+                    scope: input.scope,
+                  });
+                  if (result.error) return result.error;
+                  await loadExpenses();
+                  await refreshRecurring();
+                  return null;
+                }}
+                onCopyItem={async (input) => {
+                  // 고정 표시를 뺀 일반 내역으로 저장합니다.
+                  const baseDescription = normalizeExpenseDescription(
+                    stripRecurringMarker(input.description) || input.description,
+                    input.category,
+                    input.subcategory,
+                  );
+                  // 화면에는 이름만 보이고, 자동 반영이 복사본을 지우지 않게 표시합니다.
+                  const description = `[복사] ${baseDescription}`;
+                  const { data, error } = await supabase
+                    .from("expenses")
+                    .insert({
+                      date: input.date,
+                      amount: input.amount,
+                      description,
+                      category: input.category,
+                      subcategory: input.subcategory,
+                    })
+                    .select(
+                      "id, created_at, date, amount, description, category, subcategory",
+                    )
+                    .single();
+                  if (error) return error.message;
+                  const saved = data as Expense;
+                  setExpenses((prev) => [saved, ...prev]);
+                  // 다른 날짜 저장과 같이 채팅창에도 남깁니다.
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: createMessageId(),
+                      role: "assistant",
+                      content: formatSavedReply({
+                        date: saved.date,
+                        amount: saved.amount,
+                        description: saved.description,
+                        category: saved.category ?? "기타",
+                        subcategory: saved.subcategory ?? "기타",
+                      }),
+                      expenseId: saved.id,
+                    },
+                  ]);
+                  return null;
+                }}
               />
             )}
           </div>

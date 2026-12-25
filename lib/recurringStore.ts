@@ -273,6 +273,105 @@ export async function saveRecurringThisMonthOnly(input: {
   return upsertRecurringExpenseForMonth(input);
 }
 
+/** 시작일의 '일'만 바꿉니다. 시작 달에 없는 날이면 이번 수정 날짜를 씁니다. */
+function startDateWithDueDay(startDate: string, dueDate: string) {
+  const day = Number(dueDate.slice(8, 10)) || 1;
+  const startMonth = startDate.slice(0, 7);
+  const [year, month] = startMonth.split("-").map(Number);
+  const lastDay = new Date(year, month, 0).getDate();
+  if (day <= lastDay) {
+    return `${startMonth}-${String(day).padStart(2, "0")}`;
+  }
+  return dueDate;
+}
+
+/**
+ * 달력에서 금액·날짜를 수정합니다.
+ * 일반 내역은 그 건만, 고정 내역은 이번만 또는 이번과 이후를 반영합니다.
+ */
+export async function saveCalendarLinkedExpense(input: {
+  expenseId: number;
+  date: string;
+  amount: number;
+  description: string;
+  originalDate: string;
+  maxDate: string;
+  scope?: RecurringEditScope;
+}): Promise<{ error: string | null }> {
+  const amount = Math.round(input.amount);
+  if (!input.date || !/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+    return { error: "날짜를 확인해 주세요." };
+  }
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { error: "금액을 확인해 주세요." };
+  }
+  if (input.maxDate && input.date > input.maxDate) {
+    return { error: "오늘 이후 날짜로는 바꿀 수 없습니다." };
+  }
+
+  const recurringId = (() => {
+    const matched = input.description.trim().match(/^\[정기#(\d+)\]/);
+    return matched ? Number(matched[1]) : null;
+  })();
+  const fixed = /^\[정기(#\d+)?\]/.test(input.description.trim());
+
+  if (fixed && input.date.slice(0, 7) !== input.originalDate.slice(0, 7)) {
+    return {
+      error: "고정 항목의 날짜는 같은 달 안에서만 바꿀 수 있습니다.",
+    };
+  }
+
+  if (fixed && recurringId != null && !input.scope) {
+    return { error: "적용 범위를 선택해 주세요." };
+  }
+
+  const { error: expenseError } = await supabase
+    .from("expenses")
+    .update({
+      date: input.date,
+      amount,
+    })
+    .eq("id", input.expenseId);
+  if (expenseError) return { error: expenseError.message };
+
+  // 일반 내역, 또는 이번만: 지출 행만 바꿉니다.
+  if (!fixed || recurringId == null || input.scope === "this-only") {
+    return { error: null };
+  }
+
+  const { data: template, error: loadError } = await supabase
+    .from("recurring_expenses")
+    .select("id, start_date")
+    .eq("id", recurringId)
+    .maybeSingle();
+  if (loadError) return { error: loadError.message };
+  if (!template) {
+    return { error: "연결된 고정 항목을 찾지 못했습니다." };
+  }
+
+  const scheduled = recurringDateForMonth(
+    template.start_date as string,
+    input.date.slice(0, 7),
+  );
+  // 이번 내역의 날짜가 고정 예정일과 다르면, 이후 달의 예정일도 맞춥니다.
+  const nextStart =
+    input.date === scheduled
+      ? (template.start_date as string)
+      : startDateWithDueDay(template.start_date as string, input.date);
+
+  const { error: templateError } = await supabase
+    .from("recurring_expenses")
+    .update({
+      amount,
+      start_date: nextStart,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", recurringId);
+  if (templateError) return { error: templateError.message };
+
+  return { error: null };
+}
+
 /**
  * 이번과 이후: 템플릿 수정 + 이번 달 이미 저장된 건 반영. 과거 달은 유지.
  */
@@ -446,6 +545,8 @@ function expenseMatchesRecurringTemplate(
     subcategory: string;
   },
 ) {
+  // 달력에서 복사한 내역은 고정 자동 반영과 합치거나 지우지 않습니다.
+  if (/^\[복사\]/.test(expense.description.trim())) return false;
   if (Number(expense.amount) !== Number(template.amount)) return false;
   return recurringDescriptionsSimilar(
     expense.description,

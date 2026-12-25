@@ -9,11 +9,18 @@ import {
   type TouchEvent,
 } from "react";
 import {
+  AutofillDecoys,
+  NoAutofillInput,
+} from "@/components/NoAutofillField";
+import {
   formatRecurringDisplayDescription,
   isRecurringExpenseDescription,
+  recurringIdFromDescription,
+  stripRecurringMarker,
 } from "@/lib/date";
 import { isKoreanHoliday } from "@/lib/koreanHolidays";
 import { isIncomeCategory, formatMonthLabel } from "@/lib/reports";
+import type { RecurringEditScope } from "@/lib/recurringStore";
 
 export type CalendarExpenseItem = {
   id: number;
@@ -49,10 +56,33 @@ const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"] as const;
 /** 가로 스와이프로 달·일 넘김 (px). 세로 스크롤과 구분 */
 const SWIPE_MIN_DX = 56;
 
+export type CalendarEditSaveInput = {
+  id: number;
+  date: string;
+  amount: number;
+  description: string;
+  originalDate: string;
+  scope?: RecurringEditScope;
+};
+
+export type CalendarCopySaveInput = {
+  date: string;
+  amount: number;
+  description: string;
+  category: string;
+  subcategory: string;
+};
+
 type CalendarMonthViewProps = {
   monthKey: string;
   items: CalendarExpenseItem[];
+  /** 일반 내역 날짜 상한 (보통 오늘) */
+  todayMax: string;
+  /** 고정 내역 날짜 상한 (오전 10시 반영 기준일) */
+  fixedMaxDate: string;
   onMonthChange: (monthKey: string) => void;
+  onSaveItem: (input: CalendarEditSaveInput) => Promise<string | null>;
+  onCopyItem: (input: CalendarCopySaveInput) => Promise<string | null>;
 };
 
 function addMonthKey(monthKey: string, delta: number) {
@@ -101,9 +131,30 @@ function formatDayTitle(date: string) {
 export function CalendarMonthView({
   monthKey,
   items,
+  todayMax,
+  fixedMaxDate,
   onMonthChange,
+  onSaveItem,
+  onCopyItem,
 }: CalendarMonthViewProps) {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  /** 그날 목록에서 수정·복사를 고를 항목 */
+  const [actionItemId, setActionItemId] = useState<number | null>(null);
+  const [editingItem, setEditingItem] = useState<CalendarExpenseItem | null>(
+    null,
+  );
+  const [copyingItem, setCopyingItem] = useState<CalendarExpenseItem | null>(
+    null,
+  );
+  const [copyDate, setCopyDate] = useState("");
+  const [copyAmount, setCopyAmount] = useState("");
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [editDate, setEditDate] = useState("");
+  const [editAmount, setEditAmount] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [scopeOpen, setScopeOpen] = useState(false);
   /** 1=다음(왼쪽 밀기), -1=이전(오른쪽 밀기) */
   const [slideDir, setSlideDir] = useState<1 | -1>(1);
   const [slideAnimKey, setSlideAnimKey] = useState(0);
@@ -121,6 +172,7 @@ export function CalendarMonthView({
       return;
     }
     setSelectedDate(null);
+    setActionItemId(null);
   }, [monthKey]);
 
   function goMonth(delta: 1 | -1) {
@@ -146,6 +198,7 @@ export function CalendarMonthView({
       onMonthChange(nextMonth);
     }
     setSelectedDate(next);
+    setActionItemId(null);
     window.setTimeout(() => {
       animatingRef.current = false;
     }, 300);
@@ -178,7 +231,157 @@ export function CalendarMonthView({
 
   function onDayClick(date: string) {
     if (suppressClickRef.current) return;
+    setActionItemId(null);
     setSelectedDate(date);
+  }
+
+  function showCopiedDate(nextDate: string) {
+    const nextMonth = nextDate.slice(0, 7);
+    if (nextMonth !== monthKey) {
+      keepDayOnMonthChangeRef.current = true;
+      onMonthChange(nextMonth);
+    }
+    setSelectedDate(nextDate);
+    setActionItemId(null);
+  }
+
+  function openCopy(item: CalendarExpenseItem) {
+    setCopyingItem(item);
+    setCopyDate(todayMax || item.date);
+    setCopyAmount(String(item.amount));
+    setCopyError(null);
+  }
+
+  function closeCopy() {
+    if (copyBusy) return;
+    setCopyingItem(null);
+    setCopyError(null);
+  }
+
+  async function commitCopy() {
+    if (!copyingItem) return;
+    const amount = Math.round(Number(copyAmount.replace(/,/g, "")));
+    if (!copyDate) {
+      setCopyError("날짜를 확인해 주세요.");
+      return;
+    }
+    if (todayMax && copyDate > todayMax) {
+      setCopyError("오늘 이후 날짜로는 복사할 수 없습니다.");
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setCopyError("금액을 확인해 주세요.");
+      return;
+    }
+
+    const description =
+      stripRecurringMarker(copyingItem.description) ||
+      copyingItem.description.trim();
+    setCopyBusy(true);
+    const error = await onCopyItem({
+      date: copyDate,
+      amount,
+      description,
+      category: copyingItem.category ?? "기타",
+      subcategory: copyingItem.subcategory ?? "기타",
+    });
+    setCopyBusy(false);
+    if (error) {
+      setCopyError(error);
+      return;
+    }
+    const nextDate = copyDate;
+    setCopyingItem(null);
+    setCopyError(null);
+    showCopiedDate(nextDate);
+  }
+
+  function openEdit(item: CalendarExpenseItem) {
+    setEditingItem(item);
+    setEditDate(item.date);
+    setEditAmount(String(item.amount));
+    setEditError(null);
+    setScopeOpen(false);
+  }
+
+  function closeEdit() {
+    if (editBusy) return;
+    setEditingItem(null);
+    setScopeOpen(false);
+    setEditError(null);
+  }
+
+  function editMaxDate(item: CalendarExpenseItem) {
+    if (isRecurringExpenseDescription(item.description)) {
+      return fixedMaxDate || todayMax;
+    }
+    return todayMax;
+  }
+
+  /** 저장 전 입력값 확인. 고정 항목은 범위 선택을 먼저 엽니다. */
+  function requestSave() {
+    if (!editingItem) return;
+    const amount = Number(editAmount.replace(/,/g, ""));
+    const maxDate = editMaxDate(editingItem);
+    if (!editDate) {
+      setEditError("날짜를 확인해 주세요.");
+      return;
+    }
+    if (maxDate && editDate > maxDate) {
+      setEditError("오늘 이후 날짜로는 바꿀 수 없습니다.");
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setEditError("금액을 확인해 주세요.");
+      return;
+    }
+    if (
+      isRecurringExpenseDescription(editingItem.description) &&
+      editDate.slice(0, 7) !== editingItem.date.slice(0, 7)
+    ) {
+      setEditError("고정 항목의 날짜는 같은 달 안에서만 바꿀 수 있습니다.");
+      return;
+    }
+    setEditError(null);
+    if (recurringIdFromDescription(editingItem.description) != null) {
+      setScopeOpen(true);
+      return;
+    }
+    void commitSave();
+  }
+
+  async function commitSave(scope?: RecurringEditScope) {
+    if (!editingItem) return;
+    const amount = Math.round(Number(editAmount.replace(/,/g, "")));
+    setEditBusy(true);
+    const error = await onSaveItem({
+      id: editingItem.id,
+      date: editDate,
+      amount,
+      description: editingItem.description,
+      originalDate: editingItem.date,
+      scope,
+    });
+    setEditBusy(false);
+    if (error) {
+      setEditError(error);
+      setScopeOpen(false);
+      return;
+    }
+
+    const nextDate = editDate;
+    setEditingItem(null);
+    setScopeOpen(false);
+    setEditError(null);
+    // 날짜가 바뀌면 새 날짜의 목록을 보여 줍니다.
+    if (selectedDate && nextDate !== selectedDate) {
+      const nextMonth = nextDate.slice(0, 7);
+      if (nextMonth !== monthKey) {
+        keepDayOnMonthChangeRef.current = true;
+        onMonthChange(nextMonth);
+      }
+      setSelectedDate(nextDate);
+    }
   }
 
   const byDate = useMemo(() => {
@@ -334,32 +537,56 @@ export function CalendarMonthView({
               const cat = [item.category, item.subcategory]
                 .filter(Boolean)
                 .join(" · ");
+              const actionsOpen = actionItemId === item.id;
               return (
-                <li
-                  key={item.id}
-                  className="flex items-start justify-between gap-3 rounded-xl bg-[#f5f5f7] px-3 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
+                <li key={item.id} className="rounded-xl bg-[#f5f5f7]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActionItemId((prev) => (prev === item.id ? null : item.id))
+                    }
+                    className="flex w-full items-start justify-between gap-3 px-3 py-2.5 text-left hover:bg-[#ebebed]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="text-[14px] font-medium"
+                        style={{ color: KIND_COLOR[kind] }}
+                      >
+                        {formatRecurringDisplayDescription(item.description)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#86868b]">
+                        {KIND_LABEL[kind]}
+                        {cat ? ` · ${cat}` : ""}
+                      </p>
+                    </div>
                     <p
-                      className="text-[14px] font-medium"
+                      className="shrink-0 text-[14px] font-medium tabular-nums"
                       style={{ color: KIND_COLOR[kind] }}
                     >
-                      {formatRecurringDisplayDescription(item.description)}
+                      {formatAmountShort(item.amount)}
+                      <span className="ml-0.5 text-[11px] font-normal text-[#86868b]">
+                        원
+                      </span>
                     </p>
-                    <p className="mt-0.5 text-[11px] text-[#86868b]">
-                      {KIND_LABEL[kind]}
-                      {cat ? ` · ${cat}` : ""}
-                    </p>
-                  </div>
-                  <p
-                    className="shrink-0 text-[14px] font-medium tabular-nums"
-                    style={{ color: KIND_COLOR[kind] }}
-                  >
-                    {formatAmountShort(item.amount)}
-                    <span className="ml-0.5 text-[11px] font-normal text-[#86868b]">
-                      원
-                    </span>
-                  </p>
+                  </button>
+                  {actionsOpen && (
+                    <div className="flex gap-1.5 px-3 pb-2.5">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(item)}
+                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#1d1d1f]"
+                      >
+                        수정
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCopy(item)}
+                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#5856d6]"
+                      >
+                        복사
+                      </button>
+                    </div>
+                  )}
                 </li>
               );
             })
@@ -367,8 +594,218 @@ export function CalendarMonthView({
         </ul>
 
         <p className="mt-2 shrink-0 text-center text-[11px] text-[#86868b]">
-          좌우로 밀면 이전·다음 날로 이동합니다.
+          항목을 누르면 수정하거나 복사할 수 있어요.
         </p>
+
+        {copyingItem && (
+          <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/35 p-4 sm:items-center">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="calendar-copy-title"
+              className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-[0_12px_40px_rgba(0,0,0,0.18)]"
+            >
+              <h2
+                id="calendar-copy-title"
+                className="text-[17px] font-semibold text-[#1d1d1f]"
+              >
+                내역 복사
+              </h2>
+              <p className="mt-1 text-[13px] text-[#86868b]">
+                기존 내역은 그대로 두고, 새 내역으로 저장합니다. ·{" "}
+                {stripRecurringMarker(copyingItem.description) ||
+                  formatRecurringDisplayDescription(copyingItem.description)}
+              </p>
+              {isRecurringExpenseDescription(copyingItem.description) && (
+                <p className="mt-1 text-[12px] text-[#86868b]">
+                  고정 표시는 빼고 일반 내역으로 저장합니다.
+                </p>
+              )}
+
+              <div className="relative mt-4">
+                <AutofillDecoys />
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[#86868b]">
+                    날짜
+                  </span>
+                  <NoAutofillInput
+                    type="date"
+                    name="calendar-copy-date"
+                    value={copyDate}
+                    max={todayMax || undefined}
+                    onChange={(e) => setCopyDate(e.target.value)}
+                    className="w-full rounded-xl bg-[#f5f5f7] px-3 py-2.5 text-[15px] text-[#1d1d1f] outline-none focus:bg-[#ebebed]"
+                  />
+                </label>
+                <label className="mt-3 block">
+                  <span className="mb-1.5 block text-[13px] text-[#86868b]">
+                    금액
+                  </span>
+                  <NoAutofillInput
+                    type="number"
+                    inputMode="numeric"
+                    name="calendar-copy-amount"
+                    min="1"
+                    value={copyAmount}
+                    onChange={(e) => setCopyAmount(e.target.value)}
+                    className="w-full rounded-xl bg-[#f5f5f7] px-3 py-2.5 text-[15px] tabular-nums text-[#1d1d1f] outline-none focus:bg-[#ebebed] [font-feature-settings:'zero'_0]"
+                  />
+                </label>
+              </div>
+
+              {copyError && (
+                <p className="mt-3 text-[13px] text-[#b42318]">{copyError}</p>
+              )}
+
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  disabled={copyBusy}
+                  onClick={closeCopy}
+                  className="flex-1 rounded-2xl bg-[#f5f5f7] py-2.5 text-[14px] font-medium text-[#1d1d1f] disabled:opacity-40"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  disabled={copyBusy || !copyDate || !copyAmount}
+                  onClick={() => void commitCopy()}
+                  className="flex-1 rounded-2xl bg-[#1d1d1f] py-2.5 text-[14px] font-medium text-white disabled:opacity-40"
+                >
+                  {copyBusy ? "저장 중..." : "복사 저장"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {editingItem && (
+          <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/35 p-4 sm:items-center">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="calendar-edit-title"
+              className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-[0_12px_40px_rgba(0,0,0,0.18)]"
+            >
+              <h2
+                id="calendar-edit-title"
+                className="text-[17px] font-semibold text-[#1d1d1f]"
+              >
+                내역 수정
+              </h2>
+              <p className="mt-1 text-[13px] text-[#86868b]">
+                {formatRecurringDisplayDescription(editingItem.description)}
+              </p>
+
+              <div className="relative mt-4">
+                <AutofillDecoys />
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[#86868b]">
+                    날짜
+                  </span>
+                  <NoAutofillInput
+                    type="date"
+                    name="calendar-edit-date"
+                    value={editDate}
+                    max={editMaxDate(editingItem) || undefined}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="w-full rounded-xl bg-[#f5f5f7] px-3 py-2.5 text-[15px] text-[#1d1d1f] outline-none focus:bg-[#ebebed]"
+                  />
+                </label>
+                <label className="mt-3 block">
+                  <span className="mb-1.5 block text-[13px] text-[#86868b]">
+                    금액
+                  </span>
+                  <NoAutofillInput
+                    type="number"
+                    inputMode="numeric"
+                    name="calendar-edit-amount"
+                    min="1"
+                    value={editAmount}
+                    onChange={(e) => setEditAmount(e.target.value)}
+                    className="w-full rounded-xl bg-[#f5f5f7] px-3 py-2.5 text-[15px] tabular-nums text-[#1d1d1f] outline-none focus:bg-[#ebebed] [font-feature-settings:'zero'_0]"
+                  />
+                </label>
+              </div>
+
+              {editError && (
+                <p className="mt-3 text-[13px] text-[#b42318]">{editError}</p>
+              )}
+
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  disabled={editBusy}
+                  onClick={closeEdit}
+                  className="flex-1 rounded-2xl bg-[#f5f5f7] py-2.5 text-[14px] font-medium text-[#1d1d1f] disabled:opacity-40"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  disabled={editBusy || !editDate || !editAmount}
+                  onClick={requestSave}
+                  className="flex-1 rounded-2xl bg-[#1d1d1f] py-2.5 text-[14px] font-medium text-white disabled:opacity-40"
+                >
+                  {editBusy ? "저장 중..." : "저장"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {scopeOpen && editingItem && (
+          <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="calendar-scope-title"
+              className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-[0_16px_48px_rgba(0,0,0,0.28)]"
+            >
+              <h3
+                id="calendar-scope-title"
+                className="text-[16px] font-semibold text-[#1d1d1f]"
+              >
+                어디에 적용할까요?
+              </h3>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[#86868b]">
+                지나간 달은 그대로 두고, 선택한 범위만 바꿉니다.
+              </p>
+              <div className="mt-4 space-y-2">
+                <button
+                  type="button"
+                  disabled={editBusy}
+                  onClick={() => void commitSave("this-only")}
+                  className="w-full rounded-2xl bg-[#1d1d1f] px-4 py-3 text-left text-[14px] font-medium text-white disabled:opacity-40"
+                >
+                  이번만
+                  <span className="mt-0.5 block text-[12px] font-normal text-white/70">
+                    이번 달 내역만 수정합니다.
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={editBusy}
+                  onClick={() => void commitSave("this-and-future")}
+                  className="w-full rounded-2xl bg-[#f5f5f7] px-4 py-3 text-left text-[14px] font-medium text-[#1d1d1f] disabled:opacity-40"
+                >
+                  이번과 이후 모두
+                  <span className="mt-0.5 block text-[12px] font-normal text-[#86868b]">
+                    이번 달부터 앞으로의 고정 내역에 적용합니다.
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={editBusy}
+                  onClick={() => setScopeOpen(false)}
+                  className="w-full py-2 text-[13px] text-[#86868b]"
+                >
+                  취소
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -497,7 +934,7 @@ export function CalendarMonthView({
       </div>
 
       <p className="mt-auto shrink-0 px-1 pb-1 pt-2 text-center text-[12px] leading-snug text-[#86868b]">
-        날짜를 누르면 그날 내역을 볼 수 있어요.
+        날짜를 누르면 그날 내역을 보고, 항목을 누르면 수정하거나 복사할 수 있어요.
       </p>
     </div>
   );
