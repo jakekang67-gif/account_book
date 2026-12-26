@@ -1369,10 +1369,12 @@ export default function Home() {
     cancelEdit();
   }
 
-  async function handleDelete(item: Expense) {
+  async function handleDelete(
+    item: Expense,
+  ): Promise<"cancelled" | string | null> {
     const label = `${formatRecurringDisplayDescription(item.description)} ${formatAmount(item.amount)}원`;
     if (!window.confirm(`"${label}" 내역을 삭제할까요?`)) {
-      return;
+      return "cancelled";
     }
 
     setBusyId(item.id);
@@ -1384,9 +1386,10 @@ export default function Home() {
 
     if (error) {
       setExpenseError(error.message);
-      return;
+      return error.message;
     }
 
+    // 달력·합계·지출 내역이 같은 목록을 쓰므로 여기서 빼면 함께 사라집니다.
     setExpenses((prev) => prev.filter((row) => row.id !== item.id));
     if (editingId === item.id) {
       cancelEdit();
@@ -1394,6 +1397,7 @@ export default function Home() {
     if (selectedId === item.id) {
       setSelectedId(null);
     }
+    return null;
   }
 
   function pushAssistant(content: string) {
@@ -3333,6 +3337,11 @@ export default function Home() {
                     },
                   ]);
                   return null;
+                }}
+                onDeleteItem={async (item) => {
+                  const row = expenses.find((expense) => expense.id === item.id);
+                  if (!row) return "내역을 찾지 못했습니다.";
+                  return handleDelete(row);
                 }}
               />
             )}

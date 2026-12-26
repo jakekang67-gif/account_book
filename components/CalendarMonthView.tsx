@@ -83,6 +83,10 @@ type CalendarMonthViewProps = {
   onMonthChange: (monthKey: string) => void;
   onSaveItem: (input: CalendarEditSaveInput) => Promise<string | null>;
   onCopyItem: (input: CalendarCopySaveInput) => Promise<string | null>;
+  /** 성공이면 null, 취소면 cancelled, 실패면 오류 문구 */
+  onDeleteItem: (
+    item: CalendarExpenseItem,
+  ) => Promise<"cancelled" | string | null>;
 };
 
 function addMonthKey(monthKey: string, delta: number) {
@@ -136,6 +140,7 @@ export function CalendarMonthView({
   onMonthChange,
   onSaveItem,
   onCopyItem,
+  onDeleteItem,
 }: CalendarMonthViewProps) {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   /** 그날 목록에서 수정·복사를 고를 항목 */
@@ -155,6 +160,8 @@ export function CalendarMonthView({
   const [editError, setEditError] = useState<string | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
+  const [deleteBusyId, setDeleteBusyId] = useState<number | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   /** 달력 찾기 화면 */
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -245,6 +252,21 @@ export function CalendarMonthView({
       onMonthChange(nextMonth);
     }
     setSelectedDate(nextDate);
+    setActionItemId(null);
+  }
+
+  /** 확인 후 그 건만 지웁니다. 취소하면 목록을 그대로 둡니다. */
+  async function deleteItem(item: CalendarExpenseItem) {
+    if (deleteBusyId != null) return;
+    setDeleteBusyId(item.id);
+    setDeleteError(null);
+    const result = await onDeleteItem(item);
+    setDeleteBusyId(null);
+    if (result === "cancelled") return;
+    if (result) {
+      setDeleteError(result);
+      return;
+    }
     setActionItemId(null);
   }
 
@@ -642,6 +664,10 @@ export function CalendarMonthView({
           </button>
         </div>
 
+        {deleteError && (
+          <p className="mb-2 shrink-0 text-[12px] text-[#b42318]">{deleteError}</p>
+        )}
+
         <ul
           key={`${selectedDate}-${daySlideAnimKey}`}
           className={`min-h-0 flex-1 space-y-1.5 overflow-y-auto ${
@@ -699,16 +725,26 @@ export function CalendarMonthView({
                       <button
                         type="button"
                         onClick={() => openEdit(item)}
-                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#1d1d1f]"
+                        disabled={deleteBusyId != null}
+                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#1d1d1f] disabled:opacity-40"
                       >
                         수정
                       </button>
                       <button
                         type="button"
                         onClick={() => openCopy(item)}
-                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#5856d6]"
+                        disabled={deleteBusyId != null}
+                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#5856d6] disabled:opacity-40"
                       >
                         복사
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteItem(item)}
+                        disabled={deleteBusyId != null}
+                        className="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#b42318] disabled:opacity-40"
+                      >
+                        {deleteBusyId === item.id ? "삭제 중..." : "삭제"}
                       </button>
                     </div>
                   )}
@@ -719,7 +755,7 @@ export function CalendarMonthView({
         </ul>
 
         <p className="mt-2 shrink-0 text-center text-[11px] text-[#86868b]">
-          항목을 누르면 수정하거나 복사할 수 있어요.
+          항목을 누르면 수정하거나 복사·삭제할 수 있어요.
         </p>
 
         {copyingItem && (
