@@ -1,4 +1,5 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import type { User } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import {
   DEFAULT_CATEGORY_TREE,
@@ -9,6 +10,7 @@ import {
 import { koreaDateString } from "@/lib/date";
 import { normalizeExpenseDescription } from "@/lib/expenseDescription";
 import { getGeminiModelCandidates } from "@/lib/geminiModels";
+import { getVerifiedUser } from "@/lib/supabaseServer";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -232,6 +234,27 @@ async function generateWithFallback(
 }
 
 export async function POST(request: Request) {
+  // 로그인한 Supabase 세션(Authorization: Bearer access token)만 이용할 수 있습니다.
+  let user: User | null = null;
+  try {
+    user = await getVerifiedUser(request);
+  } catch (error) {
+    console.error("[api/chat] auth config", error);
+    return NextResponse.json(
+      {
+        error:
+          "서버 로그인 확인 설정이 없습니다. .env.local의 Supabase 환경변수를 확인해 주세요.",
+      },
+      { status: 500 },
+    );
+  }
+  if (!user) {
+    return NextResponse.json(
+      { error: "로그인이 필요합니다. 다시 로그인한 뒤 이용해 주세요." },
+      { status: 401 },
+    );
+  }
+
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return NextResponse.json(
