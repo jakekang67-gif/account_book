@@ -17,6 +17,7 @@ import {
 } from "@/lib/appLock";
 import { MonthIncomeExpenseSheet } from "@/components/MonthIncomeExpenseSheet";
 import { useAuth } from "@/components/AuthProvider";
+import { getChatRequestHeaders } from "@/lib/chatAuth";
 import { CategoryEditor } from "@/components/CategoryEditor";
 import { ChatCleanupMenu } from "@/components/ChatCleanupMenu";
 import { ChatNoticeBanner } from "@/components/ChatNoticeBanner";
@@ -1666,9 +1667,10 @@ export default function Home() {
 
     try {
       // 새 문구로 지출 재추출
+      const chatHeaders = await getChatRequestHeaders();
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: chatHeaders,
         body: JSON.stringify({
           message: next,
           history: [],
@@ -1694,7 +1696,7 @@ export default function Home() {
       if (!expenseId && previousContent.trim()) {
         const oldRes = await fetch("/api/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: chatHeaders,
           body: JSON.stringify({
             message: previousContent,
             history: [],
@@ -2035,7 +2037,7 @@ export default function Home() {
 
         const response = await fetch("/api/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: await getChatRequestHeaders(),
           body: JSON.stringify({
             message: text,
             history: [],
@@ -2285,7 +2287,7 @@ export default function Home() {
 
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getChatRequestHeaders(),
         body: JSON.stringify({
           message: text,
           history: historyForApi.slice(0, -1),
