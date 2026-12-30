@@ -1,3 +1,5 @@
+import { filterByPeriod, type StatsPeriod } from "@/lib/statsPeriod";
+
 /** 지출 집계용 최소 필드 */
 export type ExpenseLike = {
   date: string;
@@ -77,11 +79,14 @@ export function sumIncomeAll(expenses: ExpenseLike[]) {
   return total;
 }
 
-/** 특정 월의 대분류별 합계 (금액 큰 순). 수입 분류는 제외 */
-export function summarizeByCategory(expenses: ExpenseLike[], monthKey: string) {
+/** 특정 월의 대분류별 합계 (금액 큰 순). 수입 분류는 제외. monthKey가 null이면 전체 */
+export function summarizeByCategory(
+  expenses: ExpenseLike[],
+  monthKey: string | null,
+) {
   const map = new Map<string, number>();
   for (const item of expenses) {
-    if (monthKeyFromDate(item.date) !== monthKey) continue;
+    if (monthKey && monthKeyFromDate(item.date) !== monthKey) continue;
     if (isIncomeCategory(item.category)) continue;
     const category = item.category?.trim() || "미분류";
     map.set(category, (map.get(category) ?? 0) + item.amount);
@@ -91,15 +96,15 @@ export function summarizeByCategory(expenses: ExpenseLike[], monthKey: string) {
     .sort((a, b) => b.total - a.total);
 }
 
-/** 특정 월·대분류의 소분류별 합계 (금액 큰 순) */
+/** 특정 월·대분류의 소분류별 합계 (금액 큰 순). monthKey가 null이면 전체 */
 export function summarizeBySubcategory(
   expenses: ExpenseLike[],
-  monthKey: string,
+  monthKey: string | null,
   category: string,
 ) {
   const map = new Map<string, number>();
   for (const item of expenses) {
-    if (monthKeyFromDate(item.date) !== monthKey) continue;
+    if (monthKey && monthKeyFromDate(item.date) !== monthKey) continue;
     if (isIncomeCategory(item.category)) continue;
     const cat = item.category?.trim() || "미분류";
     if (cat !== category) continue;
@@ -155,27 +160,6 @@ export function listMonths(expenses: ExpenseLike[]) {
   return summarizeByMonth(expenses).map((row) => row.month);
 }
 
-/** 질문 문구에서 조회 월(YYYY-MM) 추정 */
-export function resolveStatsMonthKey(text: string, currentMonth: string) {
-  const t = text.replace(/\s+/g, "");
-  const ym = t.match(/(20\d{2})년(\d{1,2})월/);
-  if (ym) {
-    return `${ym[1]}-${String(Number(ym[2])).padStart(2, "0")}`;
-  }
-  const mOnly = t.match(/(\d{1,2})월/);
-  if (mOnly && currentMonth.length >= 7) {
-    const year = currentMonth.slice(0, 4);
-    return `${year}-${String(Number(mOnly[1])).padStart(2, "0")}`;
-  }
-  if (/저번\s*달|지난\s*달|전달/.test(text)) {
-    const [y, m] = currentMonth.split("-").map(Number);
-    if (!y || !m) return currentMonth;
-    const d = new Date(y, m - 2, 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  }
-  return currentMonth;
-}
-
 /** 질문에서 대분류 이름 매칭 */
 export function matchCategoryFromText(
   text: string,
@@ -191,41 +175,42 @@ export function matchCategoryFromText(
 }
 
 /**
- * 분류 탭과 동일한 집계로 통계 답변 생성.
+ * 분류 탭과 동일한 집계로, 질문한 기간의 통계 답변 생성.
  * - 대분류만: 대분류 총액 + 소분류 목록
  * - 소분류까지: 해당 소분류 금액만
  */
 export function formatStatsBreakdownReply(
-  expenses: ExpenseLike[],
-  monthKey: string,
+  allExpenses: ExpenseLike[],
+  period: StatsPeriod,
   filterCategory?: string | null,
   filterSubcategory?: string | null,
 ) {
-  const monthLabel = formatMonthLabel(monthKey);
+  const periodLabel = period.label;
+  const expenses = filterByPeriod(allExpenses, period);
 
   // 소분류 질문 → 해당 소분류만
   if (filterCategory && filterSubcategory) {
     const hit = summarizeBySubcategory(
       expenses,
-      monthKey,
+      null,
       filterCategory,
     ).find((row) => row.subcategory === filterSubcategory);
     if (!hit) {
-      return `${monthLabel} 「${filterCategory}_${filterSubcategory}」 기록이 아직 없어요.`;
+      return `${periodLabel} 「${filterCategory}_${filterSubcategory}」 기록이 아직 없어요.`;
     }
-    return `${monthLabel}\n${filterCategory}_${filterSubcategory} : ${formatWon(hit.total)}`;
+    return `${periodLabel}\n${filterCategory}_${filterSubcategory} : ${formatWon(hit.total)}`;
   }
 
   const categories = filterCategory
-    ? summarizeByCategory(expenses, monthKey).filter(
+    ? summarizeByCategory(expenses, null).filter(
         (row) => row.category === filterCategory,
       )
-    : summarizeByCategory(expenses, monthKey);
+    : summarizeByCategory(expenses, null);
 
   if (categories.length === 0) {
     return filterCategory
-      ? `${monthLabel} 「${filterCategory}」 기록이 아직 없어요.`
-      : `${monthLabel} 지출 기록이 아직 없어요.`;
+      ? `${periodLabel} 「${filterCategory}」 기록이 아직 없어요.`
+      : `${periodLabel} 지출 기록이 아직 없어요.`;
   }
 
   const lines: string[] = [];
@@ -233,7 +218,7 @@ export function formatStatsBreakdownReply(
   for (const row of categories) {
     grand += row.total;
     lines.push(`${row.category} : ${formatWon(row.total)}`);
-    const subs = summarizeBySubcategory(expenses, monthKey, row.category);
+    const subs = summarizeBySubcategory(expenses, null, row.category);
     for (const sub of subs) {
       lines.push(` - ${sub.subcategory} : ${formatWon(sub.total)}`);
     }
@@ -243,5 +228,5 @@ export function formatStatsBreakdownReply(
     lines.push(`합계 : ${formatWon(grand)}`);
   }
 
-  return `${monthLabel}\n${lines.join("\n")}`;
+  return `${periodLabel}\n${lines.join("\n")}`;
 }

@@ -1,8 +1,37 @@
 /**
- * 챗봇 메시지 의도: 지출 입력 vs 통계/조회 vs 채팅 삭제
+ * 챗봇 메시지 의도: 지출 입력 vs 통계/조회 vs 채팅 삭제 vs 상담·일반 대화
  */
 
-export type ChatIntent = "expense" | "stats" | "chat_cleanup" | "recurring_stats";
+export type ChatIntent =
+  | "expense"
+  | "stats"
+  | "chat_cleanup"
+  | "recurring_stats"
+  | "talk";
+
+/** 상담·의견·추천을 구하는 말 (금액 집계만으로는 답할 수 없는 질문) */
+export function looksLikeTalk(text: string) {
+  return /줄이|줄일|줄여|아끼|아낄|아껴|절약|절감|조언|추천|방법|꿀팁|왜|이유|어때|어떨까|어떤\s*편|괜찮|비싼\s*편|비싸|비교|평가|예측|상담|고민|도와\s*줘|도와줘|늘었|줄었|분석/.test(
+    text,
+  );
+}
+
+/** 금액이 있어도 지출 입력이 아니라 질문일 수 있는 말 */
+function looksLikeAmountQuestion(text: string) {
+  const t = text.trim();
+  return (
+    looksLikeTalk(t) ||
+    /[?？]$/.test(t) ||
+    /(까요?|나요|인가요?|을까|알려\s*줘|보여\s*줘)[.!~]*$/.test(t)
+  );
+}
+
+/** 답하는 데 저장된 지출 기록이 필요해 보이는 말 */
+export function looksLikeLedgerTopic(text: string) {
+  return /지출|소비|돈(?!까스|가스)|썼|쓴|쓰는|씀씀이|예산|절약|아끼|아껴|줄이|줄일|줄여|내역|가계부|수입|월급|저축|기록|샀|산\s*거|통계|식비|식대|생활비/.test(
+    text,
+  );
+}
 
 /** 고정(정기) 지출 조회 — 「고정」「정기」 모두 인식 */
 export function looksLikeRecurringStats(text: string) {
@@ -94,12 +123,14 @@ export function isChatCleanupSelectChoice(text: string) {
 }
 
 /**
- * 금액이 있으면 지출, 채팅 삭제·통계 단서가 있으면 해당 의도.
- * 둘 다면 금액(지출) 우선.
+ * 금액이 있으면 지출(단, 질문·상담이면 대화), 채팅 삭제·통계 단서가 있으면 해당 의도.
  */
 export function detectChatIntent(text: string): ChatIntent {
-  if (hasExpenseAmount(text)) return "expense";
+  if (hasExpenseAmount(text)) {
+    return looksLikeAmountQuestion(text) ? "talk" : "expense";
+  }
   if (looksLikeChatCleanupRequest(text)) return "chat_cleanup";
+  if (looksLikeTalk(text)) return "talk";
   if (looksLikeRecurringStats(text)) return "recurring_stats";
   if (looksLikeStatsQuestion(text)) return "stats";
   return "expense";

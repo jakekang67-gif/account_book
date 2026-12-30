@@ -52,10 +52,13 @@ import {
 } from "@/lib/chatDraftStore";
 import {
   detectChatIntent,
+  hasExpenseAmount,
   isChatCleanupAllChoice,
   isChatCleanupSelectChoice,
+  looksLikeLedgerTopic,
 } from "@/lib/chatIntent";
 import { normalizeExpenseDescription } from "@/lib/expenseDescription";
+import { buildLedgerContext } from "@/lib/ledgerContext";
 import {
   formatRecurringDisplayDescription,
   isRecurringExpenseDescription,
@@ -99,7 +102,6 @@ import {
   isIncomeCategory,
   listMonths,
   monthKeyFromDate,
-  resolveStatsMonthKey,
   sumIncomeAll,
   sumIncomeForMonth,
   summarizeByCategory,
@@ -109,11 +111,12 @@ import {
 } from "@/lib/reports";
 import {
   formatStatsConfirmQuestion,
-  looksLikeTotalExpenseQuestion,
   pickStatsCandidate,
+  planStatsAnswer,
   resolveStatsCategory,
   type StatsCandidate,
 } from "@/lib/statsMatch";
+import type { StatsPeriod } from "@/lib/statsPeriod";
 import {
   markWelcomeShownThisSession,
   wasWelcomeShownThisSession,
@@ -320,7 +323,7 @@ const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
   content:
-    "안녕하세요. 지출을 말씀해 주세요!\n예를들면 “오늘 점심 12,000원”처럼 짧게!\n저장 전 분류 확인, 통계도 물어보실 수 있어요.",
+    "안녕하세요. 지출 기록도, 편한 대화도 좋아요!\n예: “오늘 점심 12,000원”, “이번 달 어디서 줄일까?”\n지출은 저장하기 전에 꼭 확인할게요.",
 };
 
 function isTransientNetworkError(error: unknown) {
@@ -454,7 +457,8 @@ export default function Home() {
   const [recurringLoading, setRecurringLoading] = useState(false);
   const [recurringBusy, setRecurringBusy] = useState(false);
   const [recurringError, setRecurringError] = useState<string | null>(null);
-  const [pendingStatsMonth, setPendingStatsMonth] = useState("");
+  const [pendingStatsPeriod, setPendingStatsPeriod] =
+    useState<StatsPeriod | null>(null);
   const [pendingStatsCandidates, setPendingStatsCandidates] = useState<
     StatsCandidate[]
   >([]);
@@ -1907,6 +1911,7 @@ export default function Home() {
       const earlyIntent = detectChatIntent(text);
       if (
         (earlyIntent === "stats" ||
+          earlyIntent === "talk" ||
           earlyIntent === "chat_cleanup" ||
           earlyIntent === "recurring_stats") &&
         (pendingPhase === "confirm" ||
@@ -1956,36 +1961,25 @@ export default function Home() {
           return;
         }
 
-        const picked = pickStatsCandidate(text, pendingStatsCandidates);
-        if (!picked) {
-          pushAssistant(formatStatsConfirmQuestion(pendingStatsCandidates));
-          return;
-        }
-
-        const monthKey =
-          pendingStatsMonth ||
-          currentMonth ||
-          koreaToday().slice(0, 7);
-        const { data: rows, error: fetchError } = await supabase
-          .from("expenses")
-          .select("date, amount, description, category, subcategory")
-          .order("date", { ascending: false });
-        if (fetchError) {
-          throw new Error(
-            `지출 데이터를 불러오지 못했어요: ${fetchError.message}`,
-          );
-        }
+        const picked =
+          earlyIntent === "talk"
+            ? null
+            : pickStatsCandidate(text, pendingStatsCandidates);
         setPendingPhase(null);
         setPendingStatsCandidates([]);
-        pushAssistant(
-          formatStatsBreakdownReply(
-            rows ?? [],
-            monthKey,
-            picked.category,
-            picked.subcategory,
-          ),
-        );
-        return;
+        if (picked && pendingStatsPeriod) {
+          const today = todayMax || koreaToday();
+          pushAssistant(
+            formatStatsBreakdownReply(
+              expenses.filter((item) => item.date <= today),
+              pendingStatsPeriod,
+              picked.category,
+              picked.subcategory,
+            ),
+          );
+          return;
+        }
+        // 후보를 고른 답이 아니면 새 말로 보고 아래에서 이어서 처리
       }
 
       // 1) 저장 확인 단계
@@ -1993,6 +1987,7 @@ export default function Home() {
         pendingPhase === "confirm" &&
         pendingExpense &&
         earlyIntent !== "stats" &&
+        earlyIntent !== "talk" &&
         earlyIntent !== "chat_cleanup" &&
         earlyIntent !== "recurring_stats"
       ) {
@@ -2017,6 +2012,7 @@ export default function Home() {
         pendingPhase === "await_category" &&
         pendingExpense &&
         earlyIntent !== "stats" &&
+        earlyIntent !== "talk" &&
         earlyIntent !== "chat_cleanup" &&
         earlyIntent !== "recurring_stats"
       ) {
@@ -2245,56 +2241,64 @@ export default function Home() {
       }
 
       if (intent === "stats") {
-        const monthKey = resolveStatsMonthKey(
-          text,
-          currentMonth || koreaToday().slice(0, 7),
-        );
         const today = todayMax || koreaToday();
-        const rows = expenses.filter((item) => item.date <= today);
-        const resolved = resolveStatsCategory(text, categoryTree);
+        const plan = planStatsAnswer(text, categoryTree, today);
 
-        // 대·소분류가 해석되면 확인 없이 바로 답변 (소분류면 소분류만)
-        if (resolved.kind === "category") {
+        // 기간·분류가 분명한 합계 질문은 앱이 바로 계산해 답변
+        if (plan.kind === "answer") {
           pushAssistant(
             formatStatsBreakdownReply(
-              rows,
-              monthKey,
-              resolved.category,
-              resolved.subcategory,
+              expenses.filter((item) => item.date <= today),
+              plan.period,
+              plan.category,
+              plan.subcategory,
             ),
           );
           return;
         }
 
-        // 총지출·합계 질문은 확인 없이 바로 답변
-        if (
-          resolved.kind === "none" &&
-          looksLikeTotalExpenseQuestion(text)
-        ) {
-          pushAssistant(formatStatsBreakdownReply(rows, monthKey));
+        // 여러 분류로 갈리면 그때만 선택 질문
+        if (plan.kind === "ambiguous") {
+          setPendingPhase("await_stats_confirm");
+          setPendingStatsPeriod(plan.period);
+          setPendingStatsCandidates(plan.candidates);
+          pushAssistant(formatStatsConfirmQuestion(plan.candidates));
           return;
         }
-
-        // 여러 분류로 갈리면 그때만 선택 질문
-        const candidates =
-          resolved.kind === "ambiguous" ? resolved.candidates : [];
-        setPendingPhase("await_stats_confirm");
-        setPendingStatsMonth(monthKey);
-        setPendingStatsCandidates(candidates);
-        pushAssistant(formatStatsConfirmQuestion(candidates));
-        return;
+        // 그 밖의 질문은 아래에서 AI가 기록을 보고 답변
       }
 
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: await getChatRequestHeaders(),
-        body: JSON.stringify({
-          message: text,
-          history: historyForApi.slice(0, -1),
-          categoryTree,
-          mode: "extract",
-        }),
-      });
+      // 금액을 말한 지출은 추출만, 나머지는 자유 대화 (대화 중 지출도 함께 추출)
+      const aiMode =
+        intent === "expense" && hasExpenseAmount(text) ? "extract" : "chat";
+      const chatHeaders = await getChatRequestHeaders();
+      const askAi = (withLedger: boolean) =>
+        fetch("/api/chat", {
+          method: "POST",
+          headers: chatHeaders,
+          body: JSON.stringify({
+            message: text,
+            history: historyForApi.slice(0, -1),
+            categoryTree,
+            mode: aiMode,
+            ledger: withLedger
+              ? buildLedgerContext(occurredExpenses, koreaToday())
+              : null,
+          }),
+        });
+
+      // 가계부 기록은 지출 이야기일 때만 AI에 보냄 (빠졌으면 AI가 need_records로 요청)
+      const recentUserText = historyForApi
+        .filter((m) => m.role === "user")
+        .slice(-2)
+        .map((m) => m.content);
+      const withLedger =
+        aiMode === "chat" && recentUserText.some(looksLikeLedgerTopic);
+      let response = await askAi(withLedger);
+      if (response.ok && !withLedger && aiMode === "chat") {
+        const peek = (await response.clone().json()) as { action?: string };
+        if (peek.action === "need_records") response = await askAi(true);
+      }
 
       const data = (await response.json()) as {
         reply?: string;
@@ -2324,7 +2328,17 @@ export default function Home() {
         return;
       }
 
-      pushAssistant(data.reply?.trim() || "네, 말씀해 주세요.");
+      const reply = data.reply?.trim() || "네, 말씀해 주세요.";
+      // 저장 확인 중에 다른 이야기를 하면, 저장되지 않았음을 알려 줌
+      const droppedExpense =
+        pendingPhase === "confirm" || pendingPhase === "await_category"
+          ? pendingExpense
+          : null;
+      pushAssistant(
+        droppedExpense
+          ? `${reply}\n\n(앞서 말씀하신 ${droppedExpense.description} ${formatAmount(droppedExpense.amount)}원은 아직 저장하지 않았어요. 기록하려면 다시 말씀해 주세요.)`
+          : reply,
+      );
     } catch (error) {
       // 앱을 나가며 요청이 끊긴 경우: Failed to fetch를 채팅에 남기지 않음
       if (pageLeavingRef.current || document.visibilityState === "hidden") {
