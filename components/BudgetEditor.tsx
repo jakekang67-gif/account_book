@@ -1,15 +1,15 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useState } from "react";
 import {
   AutofillDecoys,
   NoAutofillInput,
 } from "@/components/NoAutofillField";
+import { MAX_MONTHLY_BUDGET } from "@/lib/budgetStore";
 import { noAutofillFormProps } from "@/lib/noAutofill";
 import { formatMonthLabel } from "@/lib/reports";
 
 type BudgetEditorProps = {
-  open: boolean;
   month: string;
   currentAmount: number | null;
   onClose: () => void;
@@ -17,37 +17,34 @@ type BudgetEditorProps = {
   onClear: () => Promise<string | null>;
 };
 
-/** 월 예산 설정 모달 */
+/** 월 예산 설정 모달. 열 때마다 새로 마운트해 입력값을 초기화합니다. */
 export function BudgetEditor({
-  open,
   month,
   currentAmount,
   onClose,
   onSave,
   onClear,
 }: BudgetEditorProps) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(
+    currentAmount != null ? String(currentAmount) : "",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setValue(currentAmount != null ? String(currentAmount) : "");
-    setError(null);
-  }, [open, currentAmount]);
-
-  if (!open) return null;
-
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    const amount = Number(value.replace(/,/g, ""));
+    const amount = Math.round(Number(value.replace(/[,\s원]/g, "")));
     if (!Number.isFinite(amount) || amount <= 0) {
       setError("예산은 0보다 큰 숫자로 입력해 주세요.");
       return;
     }
+    if (amount > MAX_MONTHLY_BUDGET) {
+      setError("예산은 20억 원까지 정할 수 있어요.");
+      return;
+    }
     setBusy(true);
     setError(null);
-    const message = await onSave(Math.round(amount));
+    const message = await onSave(amount);
     setBusy(false);
     if (message) {
       setError(message);
@@ -57,7 +54,7 @@ export function BudgetEditor({
   }
 
   async function handleClear() {
-    if (!window.confirm("이번 달 예산을 삭제할까요?")) return;
+    if (!window.confirm(`${formatMonthLabel(month)} 예산을 삭제할까요?`)) return;
     setBusy(true);
     setError(null);
     const message = await onClear();
