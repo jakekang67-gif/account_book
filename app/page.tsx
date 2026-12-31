@@ -80,10 +80,9 @@ import {
   wasRecurringReminderShown,
 } from "@/lib/recurringReminders";
 import {
-  AUTO_APPLIED_RECURRING_MESSAGE,
   applyDueRecurringExpenses,
   deleteRecurringExpense,
-  findAutoAppliedRecurringConflict,
+  findSimilarRecurringExpense,
   loadRecurringExpenses,
   saveCalendarLinkedExpense,
   saveRecurringExpense,
@@ -94,6 +93,7 @@ import {
   sumRecurringScheduledInDateRange,
   summarizeTaggedRecurringExpenses,
   type RecurringExpense,
+  type SimilarRecurringExpense,
 } from "@/lib/recurringStore";
 import {
   averageMonthlyByCategory,
@@ -169,6 +169,8 @@ type PendingExpense = {
   subcategory: string;
   /** 지출을 말한 사용자 메시지 id */
   sourceMessageId?: string | null;
+  /** 비슷한 고정 지출이 있다고 이미 안내함. "네"라고 하면 그대로 저장 */
+  allowSimilar?: boolean;
 };
 
 type PendingPhase =
@@ -202,6 +204,13 @@ function formatAskConfirmReply(expense: PendingExpense) {
   return `${monthDay} ${desc} ${formatAmount(expense.amount)}원을 "${expense.category}_${expense.subcategory}"로 저장할까요?`;
 }
 
+/** 비슷한 고정 지출이 이미 있을 때 저장 전에 묻는 말 */
+function formatAskSimilarReply(similar: SimilarRecurringExpense) {
+  const [, m, d] = similar.date.split("-");
+  const desc = formatRecurringDisplayDescription(similar.description);
+  return `비슷한 지출이 이미 있어요: ${Number(m)}월 ${Number(d)}일 ${desc} ${formatAmount(similar.amount)}원\n그래도 저장할까요?`;
+}
+
 /** 승인 의도 (네/응/저장, "응 저장" 등) */
 function isAffirmative(text: string) {
   const t = text.trim().toLowerCase().replace(/\s+/g, "");
@@ -214,7 +223,7 @@ function isAffirmative(text: string) {
     return true;
   }
   // 예: 응저장, 네저장해줘, 어그래저장
-  return /^(네|녜|예|응|어|ㅇㅇ|그래|맞아|좋아|ok|yes)?(그럼)?(저장|저장해|저장해줘|저장해주세요|저장할게|저장할게요|그래|그렇게해|진행|진행해줘?)$/i.test(
+  return /^(네|녜|예|응|어|ㅇㅇ|그래|맞아|좋아|ok|yes)?(그럼|그래도)?(저장|저장해|저장해줘|저장해주세요|저장할게|저장할게요|그래|그렇게해|진행|진행해줘?)$/i.test(
     t,
   );
 }
@@ -1138,30 +1147,30 @@ export default function Home() {
     }
   }
 
-  /** 저장 차단 시 사용자 안내 (정기 중복 등) */
-  const saveBlockMessageRef = useRef<string | null>(null);
-
-  async function saveExpense(expense: {
-    date: string;
-    amount: number;
-    description: string;
-    category: string;
-    subcategory: string;
-  }): Promise<Expense | null> {
-    saveBlockMessageRef.current = null;
+  /**
+   * 새 지출을 저장합니다. 비슷한 고정 지출이 이미 있으면 confirmSimilar로 먼저 묻습니다.
+   * 사용자가 저장하지 않기로 하면 "declined", 저장에 실패하면 null.
+   */
+  async function saveExpense(
+    expense: {
+      date: string;
+      amount: number;
+      description: string;
+      category: string;
+      subcategory: string;
+    },
+    confirmSimilar: (question: string) => boolean = (question) =>
+      window.confirm(question),
+  ): Promise<Expense | "declined" | null> {
     const description = normalizeExpenseDescription(expense.description);
 
-    // 정기 자동 반영·동일 목록 중복 방지
-    const conflict = await findAutoAppliedRecurringConflict({
+    const similar = await findSimilarRecurringExpense({
       date: expense.date,
       amount: expense.amount,
       description,
     });
-    if (conflict.conflict) {
-      const msg = conflict.message ?? AUTO_APPLIED_RECURRING_MESSAGE;
-      saveBlockMessageRef.current = msg;
-      setExpenseError(msg);
-      return null;
+    if (similar && !confirmSimilar(formatAskSimilarReply(similar))) {
+      return "declined";
     }
 
     const { data, error } = await supabase
@@ -1591,10 +1600,10 @@ export default function Home() {
     });
     setSaveToDateBusy(false);
 
+    if (saved === "declined") return;
     if (!saved) {
       window.alert(
-        saveBlockMessageRef.current ??
-          "다른 날짜로 저장하지 못했어요. 잠시 후 다시 시도해 주세요.",
+        "다른 날짜로 저장하지 못했어요. 잠시 후 다시 시도해 주세요.",
       );
       return;
     }
@@ -1716,7 +1725,8 @@ export default function Home() {
         const ok = window.confirm(
           "이 대화에 연결된 지출을 찾지 못했어요.\n새 지출로 저장할까요?",
         );
-        if (!ok) {
+        const created = ok ? await saveExpense(parsed) : "declined";
+        if (created === "declined") {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === editingMessageId ? { ...m, content: next } : m,
@@ -1726,10 +1736,10 @@ export default function Home() {
           setEditDraft("");
           return;
         }
-        saved = await saveExpense(parsed);
-        if (!saved) {
+        if (!created) {
           throw new Error("지출 저장에 실패했어요.");
         }
+        saved = created;
       }
 
       const linkedId = saved.id;
@@ -1788,17 +1798,22 @@ export default function Home() {
   }, []);
 
   async function commitPending(expense: PendingExpense) {
-    const saved = await saveExpense(expense);
+    // 채팅에서는 팝업 대신 대화로 묻고, 다음 "네"에서 저장합니다.
+    let similarQuestion = "";
+    const saved = await saveExpense(expense, (question) => {
+      similarQuestion = question;
+      return expense.allowSimilar === true;
+    });
+    if (saved === "declined") {
+      setPendingExpense({ ...expense, allowSimilar: true });
+      setPendingPhase("confirm");
+      pushAssistant(similarQuestion);
+      return;
+    }
     if (!saved) {
       pushAssistant(
-        saveBlockMessageRef.current ??
-          "내용은 파악했지만 저장에 실패했어요. Supabase에 category 컬럼이 추가됐는지 확인해 주세요.",
+        "내용은 파악했지만 저장에 실패했어요. Supabase에 category 컬럼이 추가됐는지 확인해 주세요.",
       );
-      // 정기 중복이면 대기 상태 해제
-      if (saveBlockMessageRef.current === AUTO_APPLIED_RECURRING_MESSAGE) {
-        setPendingExpense(null);
-        setPendingPhase(null);
-      }
       return;
     }
     const sourceId = expense.sourceMessageId ?? null;
@@ -1881,7 +1896,12 @@ export default function Home() {
           ? pendingPhase
           : null;
       const saveReply = savePhase ? readSaveReply(text) : null;
-      if (saveReply === "cancel" && pendingExpense) {
+      // "그래도 저장할까요?"에 "아니"라고 하면 저장하지 않겠다는 뜻
+      const declinedSimilar =
+        saveReply === "reject" &&
+        savePhase === "confirm" &&
+        pendingExpense?.allowSimilar === true;
+      if ((saveReply === "cancel" || declinedSimilar) && pendingExpense) {
         setPendingExpense(null);
         setPendingPhase(null);
         pushAssistant(
@@ -2077,6 +2097,7 @@ export default function Home() {
             subcategory: data.expense.subcategory,
             sourceMessageId:
               pendingExpense.sourceMessageId ?? sourceMessageId,
+            allowSimilar: pendingExpense.allowSimilar,
           };
           setPendingExpense(next);
           setPendingPhase("confirm");
@@ -2468,11 +2489,9 @@ export default function Home() {
     setExpenseError(null);
     const saved = await saveExpense(payload);
     setManualSaveBusy(false);
+    if (saved === "declined") return false;
     if (!saved) {
-      window.alert(
-        saveBlockMessageRef.current ??
-          "저장하지 못했어요. 잠시 후 다시 시도해 주세요.",
-      );
+      window.alert("저장하지 못했어요. 잠시 후 다시 시도해 주세요.");
       return false;
     }
     setTab("chat");

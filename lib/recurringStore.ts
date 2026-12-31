@@ -855,21 +855,25 @@ export function summarizeTaggedRecurringExpenses(
   };
 }
 
-export const AUTO_APPLIED_RECURRING_MESSAGE =
-  "이미 자동으로 반영되었습니다.";
+export type SimilarRecurringExpense = {
+  date: string;
+  description: string;
+  amount: number;
+};
 
 /**
- * 수동/채팅 저장 전: 이번 달 정기 지출로 이미 있거나 자동 반영된 건과 겹치는지 확인.
+ * 수동/채팅 저장 전: 같은 달에 고정 지출로 이미 저장된 비슷한 내역을 찾습니다.
+ * 저장을 막지 않고, 사용자에게 한 번 확인하는 데 씁니다. 없으면 null.
  */
-export async function findAutoAppliedRecurringConflict(input: {
+export async function findSimilarRecurringExpense(input: {
   date: string;
   amount: number;
   description: string;
-}): Promise<{ conflict: boolean; message: string | null }> {
+}): Promise<SimilarRecurringExpense | null> {
   const monthKey = monthKeyFromDate(input.date);
   const amount = Math.round(input.amount);
   const { rows, error } = await loadRecurringExpenses();
-  if (error) return { conflict: false, message: null };
+  if (error) return null;
 
   for (const row of rows) {
     if (isIncomeCategory(row.category)) continue;
@@ -898,37 +902,35 @@ export async function findAutoAppliedRecurringConflict(input: {
     // 1) 이미 [정기#id]로 자동 반영된 건
     const { data: tagged, error: taggedError } = await supabase
       .from("expenses")
-      .select("id")
+      .select("date, description, amount")
       .ilike("description", `${marker}%`)
       .gte("date", `${monthKey}-01`)
       .lte("date", `${monthKey}-31`)
       .limit(1);
-    if (taggedError) return { conflict: false, message: null };
+    if (taggedError) return null;
     if (tagged && tagged.length > 0) {
-      return { conflict: true, message: AUTO_APPLIED_RECURRING_MESSAGE };
+      return tagged[0] as SimilarRecurringExpense;
     }
 
     // 2) 같은 달·같은 금액·유사 내용의 기존 지출 (수동 중복 포함)
     const { data: existing, error: existingError } = await supabase
       .from("expenses")
-      .select("id, description, amount")
+      .select("date, description, amount")
       .eq("amount", amount)
       .gte("date", `${monthKey}-01`)
       .lte("date", `${monthKey}-31`);
-    if (existingError) return { conflict: false, message: null };
+    if (existingError) return null;
 
-    const dup = (existing ?? []).some((item) =>
+    const similar = (existing ?? []).find((item) =>
       recurringDescriptionsSimilar(
         String(item.description ?? ""),
         row.description,
       ),
     );
-    if (dup) {
-      return { conflict: true, message: AUTO_APPLIED_RECURRING_MESSAGE };
-    }
+    if (similar) return similar as SimilarRecurringExpense;
   }
 
-  return { conflict: false, message: null };
+  return null;
 }
 
 /**

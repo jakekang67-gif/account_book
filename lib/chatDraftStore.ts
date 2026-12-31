@@ -15,6 +15,7 @@ export type ChatDraftPendingExpense = {
   category: string;
   subcategory: string;
   sourceMessageId?: string | null;
+  allowSimilar?: boolean;
 };
 
 export type ChatDraft = {
