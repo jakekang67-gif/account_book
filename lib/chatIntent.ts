@@ -135,3 +135,63 @@ export function detectChatIntent(text: string): ChatIntent {
   if (looksLikeStatsQuestion(text)) return "stats";
   return "expense";
 }
+
+/** 「저장할까요?」에 대한 답 중 승인이 아닌 것 */
+export type SaveReply =
+  /** 저장하지 않음 */
+  | "cancel"
+  /** 분류를 바꾸고 싶음 (새 분류는 아직 말하지 않음) */
+  | "change_category"
+  /** 바꿀 분류까지 함께 말함. 예: "분류를 식대 점심으로 바꿔줘" */
+  | "change_category_to"
+  /** "아니"뿐이라 취소인지 분류 변경인지 알 수 없음 */
+  | "reject";
+
+const REPLY_PREFIX =
+  "(?:아니야|아니요|아니오|아니|아뇨|네|예|응|어|음|그냥|그럼|일단|이건|이거|그건|그거|잠깐만?)*";
+const REPLY_NO = "(?:하지마|하지말|안해|안할|안하|말아|말자)";
+const REPLY_END =
+  "(?:세요|주세요|줘요?|주라|해요?|해줘요?|해주세요|할게요?|할래요?|래요?|게요?|거야|거예요|아요?|아줘요?|아주세요|자|라|고싶어요?|요)*";
+
+const CANCEL_PATTERN = new RegExp(
+  `^${REPLY_PREFIX}(?:(?:지금|아직)?(?:저장|기록|입력|등록|추가)(?:은|을|는)?${REPLY_NO}|${REPLY_NO}|(?:저장|기록|입력|등록)?취소|됐어|됐다|됐고|됐습니다|필요없어|필요없|관둬|관둘|그만둬|그만둘|그만|없던일로|없던걸로)${REPLY_END}$`,
+);
+/** 앞에 다른 말이 있어도 끝이 분명한 취소. 예: "커피는 저장하지마" */
+const CANCEL_ENDING =
+  /(취소해?(줘|주세요|요)?|(저장|기록)(은|을)?(하지마|하지말아)(세요|요|줘|주세요)?|(저장|기록)(은|을)?안(해|할래|할게)요?)$/;
+const CATEGORY_WORD = /분류|카테고리/;
+const CHANGE_WORD = /바꿔|바꿀|바꾸|변경|수정|고쳐|고칠|틀렸|틀려|틀린|잘못|다르게|다른/;
+
+/** 지출 저장 확인 중의 답을 읽습니다. 해당하지 않으면 null */
+export function readSaveReply(text: string): SaveReply | null {
+  const t = text.trim().toLowerCase().replace(/[\s.,!~?？…ㅠㅜㅋㅎ]+/g, "");
+  if (!t || t.length > 40 || hasExpenseAmount(text)) return null;
+
+  if (CANCEL_PATTERN.test(t) || CANCEL_ENDING.test(t)) return "cancel";
+
+  const namesCategory = CATEGORY_WORD.test(t);
+  if (namesCategory ? CHANGE_WORD.test(t) || /^(분류|카테고리)/.test(t) : false) {
+    const rest = t
+      .replace(/저장(하지)?말고|취소말고/g, "")
+      .replace(new RegExp(`^${REPLY_PREFIX}`), "")
+      .replace(/분류|카테고리/g, "")
+      .replace(
+        /(바꿔|바꿀|바꾸|변경|수정|고쳐|고칠|틀렸|틀려|틀린|잘못|다르게|다른|다시)[가-힣]*$/,
+        "",
+      )
+      .replace(/^(를|을|가|이|만|는|은|요|로|좀|다시)+$/, "");
+    return rest ? "change_category_to" : "change_category";
+  }
+  if (
+    new RegExp(
+      `^${REPLY_PREFIX}(?:바꿔|바꿀|바꾸|변경|틀렸|틀려|다르게|다른거|다른걸로)(?:줘|줘요|주세요|래|래요|게|게요|고싶어|해줘|할래|어|어요|요|로)*$`,
+    ).test(t)
+  ) {
+    return "change_category";
+  }
+
+  if (/^(아니|아니야|아니요|아니오|아뇨|ㄴㄴ|ㄴ|no|n|nope|싫어|싫어요|노)+$/.test(t)) {
+    return "reject";
+  }
+  return null;
+}

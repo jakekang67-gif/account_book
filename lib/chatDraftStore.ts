@@ -24,6 +24,7 @@ export type ChatDraft = {
   pendingPhase:
     | "confirm"
     | "await_category"
+    | "await_reject_reason"
     | "await_chat_cleanup"
     | "await_stats_confirm"
     | null;

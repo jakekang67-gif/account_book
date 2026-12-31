@@ -56,6 +56,7 @@ import {
   isChatCleanupAllChoice,
   isChatCleanupSelectChoice,
   looksLikeLedgerTopic,
+  readSaveReply,
 } from "@/lib/chatIntent";
 import { normalizeExpenseDescription } from "@/lib/expenseDescription";
 import { buildLedgerContext } from "@/lib/ledgerContext";
@@ -173,6 +174,8 @@ type PendingExpense = {
 type PendingPhase =
   | "confirm"
   | "await_category"
+  /** "아니"라고만 답해 취소인지 분류 변경인지 묻는 중 */
+  | "await_reject_reason"
   | "await_chat_cleanup"
   | "await_stats_confirm";
 
@@ -1907,6 +1910,57 @@ export default function Home() {
     setChatError(null);
 
     try {
+      // 저장 확인 중의 취소·분류 변경은 다른 의도보다 먼저 처리
+      let savePhase =
+        pendingExpense &&
+        (pendingPhase === "confirm" ||
+          pendingPhase === "await_category" ||
+          pendingPhase === "await_reject_reason")
+          ? pendingPhase
+          : null;
+      const saveReply = savePhase ? readSaveReply(text) : null;
+      if (saveReply === "cancel" && pendingExpense) {
+        setPendingExpense(null);
+        setPendingPhase(null);
+        pushAssistant(
+          `알겠어요. ${pendingExpense.description} ${formatAmount(pendingExpense.amount)}원은 저장하지 않았어요.`,
+        );
+        return;
+      }
+      if (saveReply === "reject") {
+        setPendingPhase("await_reject_reason");
+        pushAssistant(
+          "저장하지 말까요, 분류를 바꿀까요? “저장하지 마” 또는 “분류 바꿔줘”라고 말씀해 주세요.",
+        );
+        return;
+      }
+      if (saveReply === "change_category") {
+        setPendingPhase("await_category");
+        pushAssistant(
+          "카테고리 분류 어떻게 할까요? 예: “가족-가족식대”, “식대-점심”",
+        );
+        return;
+      }
+      if (
+        saveReply === "change_category_to" ||
+        (savePhase && parseCategoryFromText(text, categoryTree))
+      ) {
+        // 바꿀 분류를 바로 말하면 분류 단계로 넘어가 처리
+        savePhase = "await_category";
+        setPendingPhase("await_category");
+      }
+      if (savePhase === "await_reject_reason" && isAffirmative(text)) {
+        if (/저장/.test(text) && pendingExpense) {
+          await commitPending(pendingExpense);
+          return;
+        }
+        // "네"만으로는 어느 쪽인지 알 수 없음
+        pushAssistant(
+          "“저장하지 마” 또는 “분류 바꿔줘” 중에서 말씀해 주세요.",
+        );
+        return;
+      }
+
       // 저장 확인 중에도 통계·채팅삭제면 대기 건을 취소하고 해당 의도로 처리
       const earlyIntent = detectChatIntent(text);
       if (
@@ -1914,8 +1968,7 @@ export default function Home() {
           earlyIntent === "talk" ||
           earlyIntent === "chat_cleanup" ||
           earlyIntent === "recurring_stats") &&
-        (pendingPhase === "confirm" ||
-          pendingPhase === "await_category" ||
+        ((savePhase && saveReply !== "change_category_to") ||
           pendingPhase === "await_stats_confirm")
       ) {
         setPendingExpense(null);
@@ -1984,7 +2037,7 @@ export default function Home() {
 
       // 1) 저장 확인 단계
       if (
-        pendingPhase === "confirm" &&
+        (savePhase === "confirm" || savePhase === "await_reject_reason") &&
         pendingExpense &&
         earlyIntent !== "stats" &&
         earlyIntent !== "talk" &&
@@ -1995,13 +2048,6 @@ export default function Home() {
           await commitPending(pendingExpense);
           return;
         }
-        if (isNegative(text)) {
-          setPendingPhase("await_category");
-          pushAssistant(
-            "카테고리 분류 어떻게 할까요? 예: “가족-가족식대”, “식대-점심”",
-          );
-          return;
-        }
         // 네/아니오가 아니면 대기 건을 취소하고 새 지출로 처리
         setPendingExpense(null);
         setPendingPhase(null);
@@ -2009,12 +2055,13 @@ export default function Home() {
 
       // 2) 분류 다시 묻는 단계
       if (
-        pendingPhase === "await_category" &&
+        savePhase === "await_category" &&
         pendingExpense &&
-        earlyIntent !== "stats" &&
-        earlyIntent !== "talk" &&
-        earlyIntent !== "chat_cleanup" &&
-        earlyIntent !== "recurring_stats"
+        (saveReply === "change_category_to" ||
+          (earlyIntent !== "stats" &&
+            earlyIntent !== "talk" &&
+            earlyIntent !== "chat_cleanup" &&
+            earlyIntent !== "recurring_stats"))
       ) {
         const localPair = parseCategoryFromText(text, categoryTree);
         if (localPair) {
@@ -2330,10 +2377,7 @@ export default function Home() {
 
       const reply = data.reply?.trim() || "네, 말씀해 주세요.";
       // 저장 확인 중에 다른 이야기를 하면, 저장되지 않았음을 알려 줌
-      const droppedExpense =
-        pendingPhase === "confirm" || pendingPhase === "await_category"
-          ? pendingExpense
-          : null;
+      const droppedExpense = savePhase ? pendingExpense : null;
       pushAssistant(
         droppedExpense
           ? `${reply}\n\n(앞서 말씀하신 ${droppedExpense.description} ${formatAmount(droppedExpense.amount)}원은 아직 저장하지 않았어요. 기록하려면 다시 말씀해 주세요.)`
