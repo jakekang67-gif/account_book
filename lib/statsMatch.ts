@@ -1,30 +1,11 @@
 import type { CategoryTree } from "@/lib/categories";
-import { hasExpenseAmount } from "@/lib/chatIntent";
+import { resolveStatsPeriod, type StatsPeriod } from "@/lib/statsPeriod";
 
 export type StatsCandidate = {
   category: string;
   subcategory: string | null;
   label: string;
 };
-
-/** 총지출·합계처럼 분류 확인 없이 바로 답할 질문 */
-export function looksLikeTotalExpenseQuestion(text: string) {
-  const t = text.trim();
-  if (!t || hasExpenseAmount(t)) return false;
-  const compact = t.replace(/\s+/g, "");
-  return (
-    /(총\s*지출|지출\s*합계|지출\s*총액|총액|전체\s*지출|모두\s*얼마|다\s*합쳐)/.test(
-      t,
-    ) ||
-    /(이번|저번|지난)\s*달\s*(총\s*)?(지출|합계|얼마)/.test(t) ||
-    /^(이번달|저번달|지난달)?(의)?(총)?(지출|합계|얼마)(야|에요|예요|인가요|인가|지)?\??$/.test(
-      compact,
-    ) ||
-    /^총지출/.test(compact) ||
-    (/얼마(야|에요|예요|인가요)?\??$/.test(compact) &&
-      /(이번달|저번달|지난달|총|합계|지출)/.test(compact))
-  );
-}
 
 function norm(s: string) {
   return s.trim().toLowerCase().replace(/\s+/g, "");
@@ -132,7 +113,10 @@ export function resolveStatsCategory(
   tree: CategoryTree,
 ): ResolvedStatsCategory {
   const queryCore = statsQueryCore(text);
-  if (!queryCore || queryCore.length < 2) return { kind: "none" };
+  // 한 글자는 "술"처럼 등록된 동의어일 때만 받아들임
+  if (!queryCore || (queryCore.length < 2 && !(queryCore in CATEGORY_ALIASES))) {
+    return { kind: "none" };
+  }
 
   // 1) 질문 핵심이 대분류명·동의어와 정확히 같으면 그 대분류
   //    예: "식대?" → 식대 (가족식대/기타식대로 갈리지 않음)
@@ -263,6 +247,86 @@ export function resolveStatsCategory(
   }
 
   return { kind: "none" };
+}
+
+export type StatsPlan =
+  /** 앱이 직접 합산해 답함 (category가 null이면 전체) */
+  | {
+      kind: "answer";
+      period: StatsPeriod;
+      category: string | null;
+      subcategory: string | null;
+    }
+  /** 여러 분류로 갈려 되물음 */
+  | { kind: "ambiguous"; period: StatsPeriod; candidates: StatsCandidate[] }
+  /** 단순 합계가 아니라 AI가 기록을 보고 답함 */
+  | { kind: "ai" };
+
+/** 합계를 묻는 말에 흔히 붙는 낱말. 지우고도 남는 말이 있으면 AI에게 맡깁니다. */
+const STATS_FILLER =
+  /총지출|지출|총액|총합|합계|합쳐서?|전체|전부|모두|통계|얼마나|얼마|금액|알려줘요?|알려주세요|보여줘요?|보여주세요|말해줘|했는지|했어요?|했지|했더라|썼는지|썼어요?|썼지|썼니|썼나요?|썼더라|쓴거|쓴|나갔어요?|나갔지|들었어요?|내가|비용|이번|총/g;
+const STATS_PARTICLES =
+  /^(은|는|이|가|을|를|에|의|로|도|만|에서|동안|값|비|야|이야|에요|예요|이에요|인가요?|인지|이지|지|요|좀|나|난|다|거|[?？!.,~])*$/;
+
+function leftoverIsEmpty(rest: string, names: string[]) {
+  let t = norm(rest);
+  for (const name of [...names].sort((a, b) => b.length - a.length)) {
+    if (name) t = t.split(name).join(" ");
+  }
+  return t
+    .replace(STATS_FILLER, " ")
+    .split(/\s+/)
+    .every((piece) => STATS_PARTICLES.test(piece));
+}
+
+function namesFor(category: string, subcategory: string | null) {
+  return [
+    norm(category),
+    subcategory ? norm(subcategory) : "",
+    ...Object.entries(CATEGORY_ALIASES)
+      .filter(([, target]) => target === category)
+      .map(([alias]) => norm(alias)),
+  ];
+}
+
+/**
+ * 통계 질문을 앱이 바로 합산할 수 있는지 판단합니다.
+ * 기간·분류를 모두 읽었고 다른 조건이 없을 때만 직접 답합니다.
+ */
+export function planStatsAnswer(
+  text: string,
+  tree: CategoryTree,
+  today: string,
+): StatsPlan {
+  const { period, rest } = resolveStatsPeriod(text, today);
+  if (!period) return { kind: "ai" };
+
+  if (leftoverIsEmpty(rest, [])) {
+    // "어제?"처럼 금액을 묻는 말이 없으면 단정하지 않음
+    return /지출|얼마|총|합계|합쳐|썼|쓴|금액/.test(rest)
+      ? { kind: "answer", period, category: null, subcategory: null }
+      : { kind: "ai" };
+  }
+
+  const resolved = resolveStatsCategory(rest, tree);
+  if (resolved.kind === "category") {
+    const { category, subcategory } = resolved;
+    return leftoverIsEmpty(rest, namesFor(category, subcategory))
+      ? { kind: "answer", period, category, subcategory }
+      : { kind: "ai" };
+  }
+  if (resolved.kind === "ambiguous") {
+    const names = resolved.candidates.flatMap((c) =>
+      namesFor(c.category, c.subcategory),
+    );
+    // "기타"처럼 소분류 이름의 일부만 말한 경우도 되물음
+    const core = statsQueryCore(rest);
+    if (names.some((name) => name.includes(core))) names.push(core);
+    return leftoverIsEmpty(rest, names)
+      ? { kind: "ambiguous", period, candidates: resolved.candidates }
+      : { kind: "ai" };
+  }
+  return { kind: "ai" };
 }
 
 export function formatStatsConfirmQuestion(candidates: StatsCandidate[]) {
