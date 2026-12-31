@@ -1,10 +1,15 @@
 -- 이메일 로그인 + 사용자별 장부 (1단계)
 -- Supabase SQL Editor에서 실행하세요.
--- 주의: 기존 expenses / category_items 데이터를 삭제하고 새로 시작합니다.
+-- 다시 실행해도 기존 데이터는 지워지지 않습니다.
+-- 도중에 오류가 나면 전체가 취소되도록 한 번에 묶어 실행합니다.
 
--- 1) 기존 데이터 비우기 (이전하지 않음)
-truncate table public.expenses restart identity cascade;
-truncate table public.category_items restart identity cascade;
+begin;
+
+-- 1) 로그인 도입 전에 저장한 행(user_id가 비어 있음)도 지우지 않고 그대로 둡니다.
+--    주인이 없어 앱에는 보이지 않습니다. 내 기록으로 옮기려면 먼저 백업한 뒤,
+--    아래 두 줄의 주석을 풀고 본인 사용자 ID를 넣어 따로 실행하세요.
+-- update public.expenses set user_id = '내-사용자-ID' where user_id is null;
+-- update public.category_items set user_id = '내-사용자-ID' where user_id is null;
 
 -- 2) user_id 컬럼
 alter table public.expenses
@@ -113,3 +118,5 @@ create policy "category_items_delete_own"
   on public.category_items for delete
   to authenticated
   using (user_id = auth.uid());
+
+commit;
