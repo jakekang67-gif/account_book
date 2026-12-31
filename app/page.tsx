@@ -1123,33 +1123,7 @@ export default function Home() {
         setExpenseError(error.message);
       setExpenses([]);
     } else {
-        const rows = ((data as Expense[]) ?? []).map((row) => {
-          const nextDesc = normalizeExpenseDescription(
-            row.description,
-            row.category,
-            row.subcategory,
-          );
-          return nextDesc === row.description
-            ? row
-            : { ...row, description: nextDesc };
-        });
-        setExpenses(rows);
-
-        // 예: "담배 구매" → "담배" 로 DB도 맞춰 둠
-        const toFix = rows.filter((row, i) => {
-          const raw = (data as Expense[])[i];
-          return raw && raw.description !== row.description;
-        });
-        if (toFix.length > 0) {
-          void Promise.all(
-            toFix.map((row) =>
-              supabase
-                .from("expenses")
-                .update({ description: row.description })
-                .eq("id", row.id),
-            ),
-          );
-        }
+        setExpenses((data as Expense[]) ?? []);
       }
     } catch (error) {
       const message =
@@ -1175,11 +1149,7 @@ export default function Home() {
     subcategory: string;
   }): Promise<Expense | null> {
     saveBlockMessageRef.current = null;
-    const description = normalizeExpenseDescription(
-      expense.description,
-      expense.category,
-      expense.subcategory,
-    );
+    const description = normalizeExpenseDescription(expense.description);
 
     // 정기 자동 반영·동일 목록 중복 방지
     const conflict = await findAutoAppliedRecurringConflict({
@@ -1229,11 +1199,7 @@ export default function Home() {
       subcategory: string;
     },
   ): Promise<Expense | null> {
-    const description = normalizeExpenseDescription(
-      expense.description,
-      expense.category,
-      expense.subcategory,
-    );
+    const description = normalizeExpenseDescription(expense.description);
     const { data, error } = await supabase
       .from("expenses")
       .update({
@@ -1331,11 +1297,7 @@ export default function Home() {
     if (!editForm) return;
 
     const amount = Number(editForm.amount.replace(/,/g, ""));
-    const description = normalizeExpenseDescription(
-      editForm.description.trim(),
-      editForm.category,
-      editForm.subcategory,
-    );
+    const description = editForm.description.trim();
     if (
       !editForm.date ||
       !description ||
@@ -3357,11 +3319,8 @@ export default function Home() {
                 }}
                 onCopyItem={async (input) => {
                   // 고정 표시를 뺀 일반 내역으로 저장합니다.
-                  const baseDescription = normalizeExpenseDescription(
-                    stripRecurringMarker(input.description) || input.description,
-                    input.category,
-                    input.subcategory,
-                  );
+                  const baseDescription =
+                    stripRecurringMarker(input.description) || input.description;
                   // 화면에는 이름만 보이고, 자동 반영이 복사본을 지우지 않게 표시합니다.
                   const description = `[복사] ${baseDescription}`;
                   const { data, error } = await supabase

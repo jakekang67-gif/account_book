@@ -1,9 +1,15 @@
 -- 통장 잔액 테이블을 사용자별로 분리 (RLS)
 -- Supabase SQL Editor에서 실행하세요.
 -- (이미 create_balance_snapshots.sql 로 테이블을 만든 뒤 실행)
+-- 다시 실행해도 기존 데이터는 지워지지 않습니다.
+-- 도중에 오류가 나면 전체가 취소되도록 한 번에 묶어 실행합니다.
 
--- 1) 로그인 없이 넣었던 공용 데이터는 비움 (누가 소유인지 알 수 없음)
-truncate table public.balance_snapshots restart identity;
+begin;
+
+-- 1) 로그인 없이 넣었던 행(user_id가 비어 있음)도 지우지 않고 그대로 둡니다.
+--    주인이 없어 앱에는 보이지 않습니다. 내 기록으로 옮기려면 먼저 백업한 뒤,
+--    아래 줄의 주석을 풀고 본인 사용자 ID를 넣어 따로 실행하세요.
+-- update public.balance_snapshots set user_id = '내-사용자-ID' where user_id is null;
 
 -- 2) user_id 컬럼
 alter table public.balance_snapshots
@@ -46,3 +52,5 @@ create policy "balance_snapshots_delete_own"
   on public.balance_snapshots for delete
   to authenticated
   using (user_id = auth.uid());
+
+commit;

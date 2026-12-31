@@ -79,9 +79,10 @@ function buildDateRules() {
   return `- 오늘 날짜는 ${koreaDateString(0)} 입니다. "오늘"이면 이 날짜를 사용합니다.
 - "어제"면 ${koreaDateString(-1)} 을 사용합니다.
 - amount는 양의 정수(원). "2만 원" → 20000
-- description은 짧은 품목명만 (예: "담배", "점심", "택시")
+- description은 사용자가 말한 품목을 짧게 (예: "담배", "점심", "택시")
+- 가게 이름·지점·세부 품목을 말했으면 빼지 말고 함께 적습니다. "스타벅스 강남점에서 커피" → "커피 스타벅스 강남점"
 - description에 "구매", "구입", "결제", "요금"을 붙이지 마세요. "담배 구매" → "담배"
-- 소분류가 있으면 description은 소분류와 같게 두는 것을 우선합니다 (예: 소분류 담배 → description "담배")`;
+- description을 소분류나 대분류 이름으로 바꾸지 마세요`;
 }
 
 /** 자유 대화 + 지출 상담. 대화 중에 말한 지출도 함께 추출합니다. */
@@ -436,11 +437,7 @@ export async function POST(request: Request) {
         expense = {
           date,
           amount: Math.round(amount),
-          description: normalizeExpenseDescription(
-            description,
-            pair.category,
-            pair.subcategory,
-          ),
+          description: normalizeExpenseDescription(description),
           category: pair.category,
           subcategory: pair.subcategory,
         };

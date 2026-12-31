@@ -10,7 +10,7 @@ import { supabase } from "@/lib/supabase";
 /** 동시 호출 시 한 번만 실행 (중복 insert 방지) */
 let applyDueInflight: Promise<{
   applied: number;
-  removedFuture: number;
+  removed: number;
   error: string | null;
 }> | null = null;
 
@@ -203,59 +203,21 @@ export async function deleteRecurringExpense(id: number) {
 
 export type RecurringEditScope = "this-only" | "this-and-future";
 
-async function upsertRecurringExpenseForMonth(input: {
-  id: number;
-  description: string;
-  amount: number;
-  category: string;
-  subcategory: string;
-  start_date: string;
-  monthKey: string;
-}): Promise<{ error: string | null }> {
-  const reflectDate = koreaRecurringReflectDate();
-  const date = recurringDateForMonth(input.start_date, input.monthKey);
-  // 오전 10시 전·미래 날짜는 저장하지 않음 (미리 넣으면 정리 로직에 지워짐)
-  if (date > reflectDate) {
-    return {
-      error:
-        "해당 달 내역이 아직 도래하지 않아 「이번만」을 적용할 수 없습니다. 「이번과 이후」를 선택하거나 도래 후(오전 10시 이후) 수정해 주세요.",
-    };
-  }
-
-  const marker = `[정기#${input.id}]`;
-  const description = `${marker} ${input.description.trim()}`;
-  const amount = Math.round(input.amount);
-
-  const { data: existing } = await supabase
+/** 해당 달에 이미 연결된 [정기#id] 행. 여러 건이면 가장 먼저 만든 건 */
+async function findRecurringRowInMonth(
+  marker: string,
+  monthKey: string,
+): Promise<{ id: number | null; error: string | null }> {
+  const { data, error } = await supabase
     .from("expenses")
     .select("id")
     .ilike("description", `${marker}%`)
-    .gte("date", `${input.monthKey}-01`)
-    .lte("date", `${input.monthKey}-31`)
-    .maybeSingle();
-
-  if (existing?.id) {
-    const { error } = await supabase
-      .from("expenses")
-      .update({
-        date,
-        amount,
-        description,
-        category: input.category,
-        subcategory: input.subcategory,
-      })
-      .eq("id", existing.id);
-    return { error: error?.message ?? null };
-  }
-
-  const { error } = await supabase.from("expenses").insert({
-    date,
-    amount,
-    description,
-    category: input.category,
-    subcategory: input.subcategory,
-  });
-  return { error: error?.message ?? null };
+    .gte("date", `${monthKey}-01`)
+    .lte("date", `${monthKey}-31`)
+    .order("id", { ascending: true })
+    .limit(1);
+  if (error) return { id: null, error: error.message };
+  return { id: (data?.[0]?.id as number | undefined) ?? null, error: null };
 }
 
 /**
@@ -270,7 +232,33 @@ export async function saveRecurringThisMonthOnly(input: {
   start_date: string;
   monthKey: string;
 }): Promise<{ error: string | null }> {
-  return upsertRecurringExpenseForMonth(input);
+  const reflectDate = koreaRecurringReflectDate();
+  const date = recurringDateForMonth(input.start_date, input.monthKey);
+  // 오전 10시 전·미래 날짜는 저장하지 않음
+  if (date > reflectDate) {
+    return {
+      error:
+        "해당 달 내역이 아직 도래하지 않아 「이번만」을 적용할 수 없습니다. 「이번과 이후」를 선택하거나 도래 후(오전 10시 이후) 수정해 주세요.",
+    };
+  }
+
+  const marker = `[정기#${input.id}]`;
+  const values = {
+    date,
+    amount: Math.round(input.amount),
+    description: `${marker} ${input.description.trim()}`,
+    category: input.category,
+    subcategory: input.subcategory,
+  };
+
+  const existing = await findRecurringRowInMonth(marker, input.monthKey);
+  if (existing.error) return { error: existing.error };
+
+  const { error } =
+    existing.id != null
+      ? await supabase.from("expenses").update(values).eq("id", existing.id)
+      : await supabase.from("expenses").insert(values);
+  return { error: error?.message ?? null };
 }
 
 /** 시작일의 '일'만 바꿉니다. 시작 달에 없는 날이면 이번 수정 날짜를 씁니다. */
@@ -374,6 +362,8 @@ export async function saveCalendarLinkedExpense(input: {
 
 /**
  * 이번과 이후: 템플릿 수정 + 이번 달 이미 저장된 건 반영. 과거 달은 유지.
+ * 이번 달 내역이 없으면 만들지 않습니다. 아직 반영 전이면 자동 반영이 넣고,
+ * 사용자가 지운 달이면 지운 상태를 유지합니다.
  */
 export async function saveRecurringThisAndFuture(input: {
   id: number;
@@ -396,93 +386,38 @@ export async function saveRecurringThisAndFuture(input: {
   });
   if (saved.error) return { error: saved.error };
 
-  const reflectDate = koreaRecurringReflectDate();
+  const marker = `[정기#${input.id}]`;
+  const existing = await findRecurringRowInMonth(marker, input.monthKey);
+  if (existing.error) return { error: existing.error };
+  if (existing.id == null) return { error: null };
+
   const date = recurringDateForMonth(input.start_date, input.monthKey);
-  if (date <= reflectDate) {
-    const instance = await upsertRecurringExpenseForMonth({
-      id: input.id,
-      description: input.description,
-      amount: input.amount,
+  const { error } = await supabase
+    .from("expenses")
+    .update({
+      amount: Math.round(input.amount),
+      description: `${marker} ${input.description.trim()}`,
       category: input.category,
       subcategory: input.subcategory,
-      start_date: input.start_date,
-      monthKey: input.monthKey,
-    });
-    if (instance.error) return instance;
-  }
-
-  return { error: null };
+      // 새 예정일이 아직이면 이미 쓴 날짜를 그대로 둡니다.
+      ...(date <= koreaRecurringReflectDate() ? { date } : {}),
+    })
+    .eq("id", existing.id);
+  return { error: error?.message ?? null };
 }
 
 /**
- * 예정일이 아직 도래하지 않은 정기 행을 제거합니다.
- * - 저장된 date가 반영 기준일보다 미래이거나
- * - 해당 달의 예정일(시작일의 일)이 아직 도래 전인데 같은 달에 미리 들어간 경우
- */
-export async function removeFutureRecurringExpenseRows(): Promise<{
-  removed: number;
-  error: string | null;
-}> {
-  const reflectDate = koreaRecurringReflectDate();
-  const currentMonth = reflectDate.slice(0, 7);
-
-  const { data: futureDated, error: futureError } = await supabase
-    .from("expenses")
-    .delete()
-    .ilike("description", "[정기#%")
-    .gt("date", reflectDate)
-    .select("id");
-
-  if (futureError) return { removed: 0, error: futureError.message };
-  let removed = futureDated?.length ?? 0;
-
-  const { rows, error: loadError } = await loadRecurringExpenses();
-  if (loadError) return { removed, error: loadError };
-
-  for (const row of rows) {
-    const months = intervalMonthsForRecurring(
-      row.start_date,
-      row.interval_months,
-      currentMonth,
-    );
-    const marker = `[정기#${row.id}]`;
-    for (const month of months) {
-      const scheduled = recurringDateForMonth(row.start_date, month);
-      if (scheduled <= reflectDate) continue;
-
-      // 예정일이 아직인데 그 달에 들어간 [정기#id] 행 제거 (날짜가 앞당겨 저장된 경우 포함)
-      const { data, error } = await supabase
-        .from("expenses")
-        .delete()
-        .ilike("description", `${marker}%`)
-        .gte("date", `${month}-01`)
-        .lte("date", `${month}-31`)
-        .select("id");
-      if (error) return { removed, error: error.message };
-      removed += data?.length ?? 0;
-    }
-  }
-
-  return { removed, error: null };
-}
-
-/**
- * 같은 달 [정기#id] 중복을 1건만 남기고 삭제. 남긴 행 id를 반환.
+ * 같은 달 [정기#id] 행을 확인하고 남긴 행 id를 반환.
+ * 여러 기기가 동시에 자동 반영해 똑같이 들어간 건만 지웁니다.
+ * 날짜·금액·내용이 하나라도 다르면 사용자가 손댄 기록일 수 있어 그대로 둡니다.
  */
 async function dedupeRecurringMarkerInMonth(
   marker: string,
   month: string,
-  keep: {
-    date: string;
-    amount: number;
-    description: string;
-    category: string;
-    subcategory: string;
-  },
 ): Promise<{ keptId: number | null; removed: number; error: string | null }> {
   const { data: rows, error } = await supabase
     .from("expenses")
-    .select("id, date, amount")
+    .select("id, date, amount, description, category, subcategory")
     .ilike("description", `${marker}%`)
     .gte("date", `${month}-01`)
     .lte("date", `${month}-31`)
@@ -493,37 +428,26 @@ async function dedupeRecurringMarkerInMonth(
   if (list.length === 0) return { keptId: null, removed: 0, error: null };
 
   const keeper = list[0];
-  const extraIds = list.slice(1).map((r) => r.id as number);
-  let removed = 0;
-  if (extraIds.length > 0) {
-    const { error: delError } = await supabase
-      .from("expenses")
-      .delete()
-      .in("id", extraIds);
-    if (delError) {
-      return { keptId: keeper.id as number, removed: 0, error: delError.message };
-    }
-    removed = extraIds.length;
-  }
+  const keptId = keeper.id as number;
+  const extraIds = list
+    .slice(1)
+    .filter(
+      (r) =>
+        r.date === keeper.date &&
+        Number(r.amount) === Number(keeper.amount) &&
+        r.description === keeper.description &&
+        r.category === keeper.category &&
+        r.subcategory === keeper.subcategory,
+    )
+    .map((r) => r.id as number);
+  if (extraIds.length === 0) return { keptId, removed: 0, error: null };
 
-  // 날짜·금액은 실제 지출 유지, 표시용 description·분류만 맞춤
-  const { error: updateError } = await supabase
+  const { error: delError } = await supabase
     .from("expenses")
-    .update({
-      description: keep.description,
-      category: keep.category,
-      subcategory: keep.subcategory,
-    })
-    .eq("id", keeper.id);
-  if (updateError) {
-    return {
-      keptId: keeper.id as number,
-      removed,
-      error: updateError.message,
-    };
-  }
-
-  return { keptId: keeper.id as number, removed, error: null };
+    .delete()
+    .in("id", extraIds);
+  if (delError) return { keptId, removed: 0, error: delError.message };
+  return { keptId, removed: extraIds.length, error: null };
 }
 
 /**
@@ -548,6 +472,13 @@ function expenseMatchesRecurringTemplate(
   // 달력에서 복사한 내역은 고정 자동 반영과 합치거나 지우지 않습니다.
   if (/^\[복사\]/.test(expense.description.trim())) return false;
   if (Number(expense.amount) !== Number(template.amount)) return false;
+  // 분류를 바꾸지 않고 연결하므로, 수입과 지출이 엇갈리면 같은 건이 아닙니다.
+  if (
+    expense.category &&
+    isIncomeCategory(expense.category) !== isIncomeCategory(template.category)
+  ) {
+    return false;
+  }
   return recurringDescriptionsSimilar(
     expense.description,
     template.description,
@@ -568,11 +499,14 @@ async function findSimilarManualInMonth(input: {
   /** 이 날짜 이하만 (보통 반영 기준일) */
   maxDate: string;
 }): Promise<{
-  id: number;
-  date: string;
-  description: string;
-  amount: number;
-} | null> {
+  row: {
+    id: number;
+    description: string;
+    category: string | null;
+    subcategory: string | null;
+  } | null;
+  error: string | null;
+}> {
   const { data, error } = await supabase
     .from("expenses")
     .select("id, date, description, amount, category, subcategory")
@@ -580,7 +514,9 @@ async function findSimilarManualInMonth(input: {
     .lte("date", `${input.month}-31`)
     .order("id", { ascending: true });
 
-  if (error || !data?.length) return null;
+  // 조회 실패를 "없음"으로 보면 같은 지출이 두 번 잡힐 수 있어 오류로 알립니다.
+  if (error) return { row: null, error: error.message };
+  if (!data?.length) return { row: null, error: null };
 
   const template = {
     description: input.baseDescription,
@@ -603,7 +539,7 @@ async function findSimilarManualInMonth(input: {
       template,
     );
   });
-  if (manuals.length === 0) return null;
+  if (manuals.length === 0) return { row: null, error: null };
 
   function score(row: (typeof manuals)[number]) {
     let s = 0;
@@ -623,89 +559,48 @@ async function findSimilarManualInMonth(input: {
   );
   const pick = ranked[0];
   return {
-    id: pick.id as number,
-    date: String(pick.date),
-    description: String(pick.description ?? ""),
-    amount: Number(pick.amount),
+    row: {
+      id: pick.id as number,
+      description: String(pick.description ?? ""),
+      category: (pick.category as string | null) ?? null,
+      subcategory: (pick.subcategory as string | null) ?? null,
+    },
+    error: null,
   };
 }
 
 /**
- * 정기 marker 행과 같은 달·매칭되는 수동 지출은 삭제 (정기 건 유지).
+ * 자동 반영을 마친 마지막 달을 정합니다.
+ * 저장된 달의 예정일이 아직이면(예정일 전에 수동 건만 연결됐거나 예정일을 뒤로 바꾼 경우)
+ * 그 달은 반영 전으로 보고, 예정일이 지난 가장 최근 달로 되돌립니다.
  */
-async function removeSimilarManualDuplicates(input: {
-  marker: string;
-  month: string;
-  baseDescription: string;
-  amount: number;
-  category: string;
-  subcategory: string;
-  keepId: number;
-}): Promise<{ removed: number; error: string | null }> {
-  const { data: candidates, error } = await supabase
-    .from("expenses")
-    .select("id, description, amount, category, subcategory")
-    .gte("date", `${input.month}-01`)
-    .lte("date", `${input.month}-31`);
-
-  if (error) return { removed: 0, error: error.message };
-
-  const template = {
-    description: input.baseDescription,
-    amount: input.amount,
-    category: input.category,
-    subcategory: input.subcategory,
-  };
-
-  const toDelete: number[] = [];
-  for (const row of candidates ?? []) {
-    const id = row.id as number;
-    if (id === input.keepId) continue;
-    const desc = String(row.description ?? "");
-    if (desc.includes(input.marker)) continue;
-    if (isRecurringExpenseDescription(desc)) continue;
-    if (
-      expenseMatchesRecurringTemplate(
-        {
-          description: desc,
-          amount: Number(row.amount),
-          category: row.category as string | null,
-          subcategory: row.subcategory as string | null,
-        },
-        template,
-      )
-    ) {
-      toDelete.push(id);
-    }
-  }
-
-  if (toDelete.length === 0) return { removed: 0, error: null };
-
-  const { error: delError } = await supabase
-    .from("expenses")
-    .delete()
-    .in("id", toDelete);
-  if (delError) return { removed: 0, error: delError.message };
-  return { removed: toDelete.length, error: null };
+function settledMonth(
+  row: RecurringExpense,
+  months: string[],
+  reflectDate: string,
+): string | null {
+  const last = row.last_applied_month;
+  if (!last) return null;
+  if (recurringDateForMonth(row.start_date, last) <= reflectDate) return last;
+  const passed = months.filter(
+    (month) =>
+      month < last && recurringDateForMonth(row.start_date, month) <= reflectDate,
+  );
+  return passed[passed.length - 1] ?? null;
 }
 
 async function applyDueRecurringExpensesInner(
   currentMonth: string,
-): Promise<{ applied: number; removedFuture: number; error: string | null }> {
-  const cleaned = await removeFutureRecurringExpenseRows();
-  if (cleaned.error) {
-    return { applied: 0, removedFuture: 0, error: cleaned.error };
-  }
-
+): Promise<{ applied: number; removed: number; error: string | null }> {
   const { rows, error } = await loadRecurringExpenses();
-  if (error) return { applied: 0, removedFuture: cleaned.removed, error };
+  if (error) return { applied: 0, removed: 0, error };
 
   const reflectDate = koreaRecurringReflectDate();
   let applied = 0;
-  let removedExtra = cleaned.removed;
+  let removed = 0;
 
   for (const row of rows) {
-    // 이번 달까지 interval에 해당하는 모든 달 (예정일 전이라도 수동분이 있으면 태깅)
+    // 이번 달까지 interval에 해당하는 모든 달 (예정일 전이라도 수동분이 있으면 연결)
     const months = intervalMonthsForRecurring(
       row.start_date,
       row.interval_months,
@@ -713,34 +608,23 @@ async function applyDueRecurringExpensesInner(
     );
     if (months.length === 0) continue;
 
-    let lastOk: string | null = row.last_applied_month;
+    const settled = settledMonth(row, months, reflectDate);
+    let lastOk = settled;
     const marker = `[정기#${row.id}]`;
 
     for (const month of months) {
       const date = recurringDateForMonth(row.start_date, month);
-      const description = `${marker} ${row.description}`;
       const scheduledPassed = date <= reflectDate;
 
-      const deduped = await dedupeRecurringMarkerInMonth(marker, month, {
-        date,
-        amount: row.amount,
-        description,
-        category: row.category,
-        subcategory: row.subcategory,
-      });
-      if (deduped.error) {
-        return {
-          applied,
-          removedFuture: removedExtra,
-          error: deduped.error,
-        };
-      }
-      removedExtra += deduped.removed;
+      const deduped = await dedupeRecurringMarkerInMonth(marker, month);
+      if (deduped.error) return { applied, removed, error: deduped.error };
+      removed += deduped.removed;
 
-      let keepId = deduped.keptId;
+      // 이미 반영을 마친 달에 내역이 없으면 사용자가 지운 것이므로 다시 만들지 않음
+      const alreadySettled = settled != null && month <= settled;
 
-      if (keepId == null) {
-        // 이미 지출된 날의 수동 건이면 예정일 전이라도 [정기#id] 태깅
+      if (deduped.keptId == null && !alreadySettled) {
+        // 직접 입력한 같은 지출이 있으면 한 건만 연결 (이름·분류·금액·날짜는 그대로)
         const similar = await findSimilarManualInMonth({
           month,
           date,
@@ -750,96 +634,68 @@ async function applyDueRecurringExpensesInner(
           subcategory: row.subcategory,
           maxDate: reflectDate,
         });
+        if (similar.error) return { applied, removed, error: similar.error };
 
-        if (similar) {
+        if (similar.row) {
           const { error: tagError } = await supabase
             .from("expenses")
             .update({
-              description,
-              category: row.category,
-              subcategory: row.subcategory,
+              description: `${marker} ${similar.row.description.trim()}`,
+              category: similar.row.category ?? row.category,
+              subcategory: similar.row.subcategory ?? row.subcategory,
             })
-            .eq("id", similar.id);
-          if (tagError) {
-            return {
-              applied,
-              removedFuture: removedExtra,
-              error: tagError.message,
-            };
-          }
-          keepId = similar.id;
+            .eq("id", similar.row.id);
+          if (tagError) return { applied, removed, error: tagError.message };
           applied += 1;
         } else if (scheduledPassed) {
           // 수동 건이 없고 예정일이 지났으면 새로 삽입
-          const { data: inserted, error: insertError } = await supabase
+          const { error: insertError } = await supabase
             .from("expenses")
             .insert({
               date,
               amount: row.amount,
-              description,
+              description: `${marker} ${row.description}`,
               category: row.category,
               subcategory: row.subcategory,
-            })
-            .select("id")
-            .single();
+            });
           if (insertError) {
-            return {
-              applied,
-              removedFuture: removedExtra,
-              error: insertError.message,
-            };
+            return { applied, removed, error: insertError.message };
           }
-          keepId = inserted?.id as number;
           applied += 1;
         }
       }
 
-      if (keepId != null) {
-        const manual = await removeSimilarManualDuplicates({
-          marker,
-          month,
-          baseDescription: row.description,
-          amount: row.amount,
-          category: row.category,
-          subcategory: row.subcategory,
-          keepId,
-        });
-        if (manual.error) {
-          return {
-            applied,
-            removedFuture: removedExtra,
-            error: manual.error,
-          };
-        }
-        removedExtra += manual.removed;
+      // 예정일이 지난 달만 반영 완료로 기록
+      if (scheduledPassed && (lastOk == null || month > lastOk)) {
         lastOk = month;
       }
     }
 
-    if (lastOk && lastOk !== row.last_applied_month) {
-      await supabase
+    if (lastOk !== row.last_applied_month) {
+      const { error: markError } = await supabase
         .from("recurring_expenses")
         .update({
           last_applied_month: lastOk,
           updated_at: new Date().toISOString(),
         })
         .eq("id", row.id);
+      if (markError) return { applied, removed, error: markError.message };
     }
   }
 
-  return { applied, removedFuture: removedExtra, error: null };
+  return { applied, removed, error: null };
 }
 
 /**
  * 주기 도래한 정기 지출을 expenses에 자동 저장.
  * - 예정일 ≤ 반영 기준일(당일 오전 10시)인 달만 삽입
- * - 같은 [정기#id]·같은 달은 1건만 유지
- * - 같은 날·금액·유사 내용 수동 건은 삭제(정기 유지)
+ * - 한 번 반영한 달(last_applied_month 이하)은 내역을 지워도 다시 만들지 않음
+ * - 금액이 같고 이름이 유사한 수동 건은 한 건만 연결하고, 수동 건은 지우지 않음
  * - 동시 호출은 하나로 합침
  */
 export async function applyDueRecurringExpenses(
   currentMonth = koreaToday().slice(0, 7),
-): Promise<{ applied: number; removedFuture: number; error: string | null }> {
+): Promise<{ applied: number; removed: number; error: string | null }> {
   if (applyDueInflight) return applyDueInflight;
 
   applyDueInflight = (async () => {
