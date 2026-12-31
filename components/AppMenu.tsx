@@ -11,6 +11,7 @@ type AppMenuProps = {
   onOpenCategoryEditor?: () => void;
   onOpenRecurring?: () => void;
   onOpenRecurringIncome?: () => void;
+  onOpenBudget?: () => void;
   onOpenBankBalance?: () => void;
   onOpenInstallHelp?: () => void;
   onOpenChatCleanup?: () => void;
@@ -27,6 +28,7 @@ export function AppMenu({
   onOpenCategoryEditor,
   onOpenRecurring,
   onOpenRecurringIncome,
+  onOpenBudget,
   onOpenBankBalance,
   onOpenInstallHelp,
   onOpenChatCleanup,
@@ -119,6 +121,18 @@ export function AppMenu({
                 className="w-full px-3 py-2.5 text-left text-[14px] text-[#1d1d1f] hover:bg-[#f5f5f7]"
               >
                 고정 수입
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenBudget?.();
+                }}
+                className="w-full px-3 py-2.5 text-left text-[14px] text-[#1d1d1f] hover:bg-[#f5f5f7]"
+              >
+                월 예산
               </button>
             </li>
             <li>

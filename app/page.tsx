@@ -4,6 +4,19 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AppLockScreen } from "@/components/AppLockScreen";
 import { AppMenu } from "@/components/AppMenu";
 import { BankBalanceSheet } from "@/components/BankBalanceSheet";
+import { BudgetEditor } from "@/components/BudgetEditor";
+import { BudgetList } from "@/components/BudgetList";
+import { BudgetStatus } from "@/components/BudgetStatus";
+import {
+  loadBudgetAlertPercent,
+  saveBudgetAlertPercent,
+} from "@/lib/budgetAlert";
+import {
+  clearMonthlyBudget,
+  loadMonthlyBudgets,
+  saveMonthlyBudget,
+  type MonthlyBudget,
+} from "@/lib/budgetStore";
 import {
   estimateBalance,
   loadLatestBalanceSnapshot,
@@ -439,6 +452,13 @@ export default function Home() {
   const [bankBalanceOpen, setBankBalanceOpen] = useState(false);
   const [balanceSnapshot, setBalanceSnapshot] =
     useState<BalanceSnapshot | null>(null);
+  const [budgets, setBudgets] = useState<MonthlyBudget[]>([]);
+  const [budgetLoading, setBudgetLoading] = useState(false);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetAlertPercent, setBudgetAlertPercent] = useState(80);
+  const [budgetListOpen, setBudgetListOpen] = useState(false);
+  /** 예산을 정하거나 고치는 중인 달 (YYYY-MM) */
+  const [budgetEditMonth, setBudgetEditMonth] = useState<string | null>(null);
   const [chatSelectMode, setChatSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   /** 길게 눌러 단일 삭제·수정 대상 */
@@ -585,6 +605,9 @@ export default function Home() {
     () => thisMonthExpenses.reduce((sum, item) => sum + item.amount, 0),
     [thisMonthExpenses],
   );
+
+  const thisMonthBudget =
+    budgets.find((row) => row.month === currentMonth)?.amount ?? null;
 
   const totalExpenseAll = useMemo(
     () =>
@@ -775,6 +798,10 @@ export default function Home() {
       setLoadingExpenses(false);
       setCategoryLoadError(null);
       setBalanceSnapshot(null);
+      setBudgets([]);
+      setBudgetError(null);
+      setBudgetListOpen(false);
+      setBudgetEditMonth(null);
       chatDraftReadyRef.current = false;
       setMessages([WELCOME_MESSAGE]);
       setPendingExpense(null);
@@ -789,6 +816,8 @@ export default function Home() {
     void refreshCategories();
     // 정기 반영은 recurringReflectDate effect에서만 수행 (중복 실행·중복 insert 방지)
     void loadExpenses();
+    setBudgetAlertPercent(loadBudgetAlertPercent());
+    void refreshBudgets();
     void (async () => {
       const { snapshot } = await loadLatestBalanceSnapshot();
       setBalanceSnapshot(snapshot);
@@ -1096,6 +1125,19 @@ export default function Home() {
     setCategoryTree(result.tree);
     setCategoryRows(result.rows);
     setCategoryLoadError(result.error);
+  }
+
+  async function refreshBudgets() {
+    setBudgetLoading(true);
+    const result = await loadMonthlyBudgets();
+    setBudgetLoading(false);
+    if (result.error) {
+      // 이미 불러온 예산은 화면에 그대로 둠
+      setBudgetError(`월 예산을 불러오지 못했어요. (${result.error})`);
+      return;
+    }
+    setBudgetError(null);
+    setBudgets(result.budgets);
   }
 
   async function refreshRecurring() {
@@ -2574,6 +2616,10 @@ export default function Home() {
               onOpenCategoryEditor={() => setCategoryEditorOpen(true)}
               onOpenRecurring={() => void openRecurringSheet()}
               onOpenRecurringIncome={() => void openRecurringIncomeSheet()}
+              onOpenBudget={() => {
+                setBudgetListOpen(true);
+                void refreshBudgets();
+              }}
               onOpenBankBalance={() => setBankBalanceOpen(true)}
               onOpenInstallHelp={() => setInstallHelpOpen(true)}
               onOpenChatCleanup={() => setChatCleanupOpen(true)}
@@ -2635,6 +2681,14 @@ export default function Home() {
               지출 내역
             </button>
           </div>
+          {thisMonthBudget !== null && !loadingExpenses && !expenseError && (
+            <BudgetStatus
+              spent={thisMonthSpent}
+              budget={thisMonthBudget}
+              alertPercent={budgetAlertPercent}
+              onEdit={() => setBudgetEditMonth(currentMonth)}
+            />
+          )}
           {expenseError && (
             <p className="mt-1.5 px-0.5 text-[12px] text-red-600">{expenseError}</p>
           )}
@@ -3461,6 +3515,45 @@ export default function Home() {
         expenses={occurredExpenses}
         onSnapshotChange={setBalanceSnapshot}
       />
+
+      {budgetListOpen && (
+        <BudgetList
+          rows={budgets}
+          currentMonth={currentMonth}
+          alertPercent={budgetAlertPercent}
+          loading={budgetLoading && budgets.length === 0}
+          error={budgetError}
+          onClose={() => setBudgetListOpen(false)}
+          onSelect={(month) => setBudgetEditMonth(month)}
+          onAdd={(month) => setBudgetEditMonth(month)}
+          onAlertPercentChange={(percent) =>
+            setBudgetAlertPercent(saveBudgetAlertPercent(percent))
+          }
+        />
+      )}
+
+      {budgetEditMonth && (
+        <BudgetEditor
+          key={budgetEditMonth}
+          month={budgetEditMonth}
+          currentAmount={
+            budgets.find((row) => row.month === budgetEditMonth)?.amount ?? null
+          }
+          onClose={() => setBudgetEditMonth(null)}
+          onSave={async (amount) => {
+            const result = await saveMonthlyBudget(budgetEditMonth, amount);
+            if (result.error) return `저장하지 못했어요. (${result.error})`;
+            await refreshBudgets();
+            return null;
+          }}
+          onClear={async () => {
+            const result = await clearMonthlyBudget(budgetEditMonth);
+            if (result.error) return `삭제하지 못했어요. (${result.error})`;
+            await refreshBudgets();
+            return null;
+          }}
+        />
+      )}
 
       <SaveExpenseToDateDialog
         open={saveToDateItem !== null}

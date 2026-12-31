@@ -6,26 +6,8 @@ export type MonthlyBudget = {
   amount: number;
 };
 
-/** 특정 월 예산 조회 */
-export async function loadMonthlyBudget(month: string): Promise<{
-  budget: MonthlyBudget | null;
-  error: string | null;
-}> {
-  const { data, error } = await supabase
-    .from("monthly_budgets")
-    .select("id, month, amount")
-    .eq("month", month)
-    .maybeSingle();
-
-  if (error) {
-    return { budget: null, error: error.message };
-  }
-
-  return {
-    budget: data as MonthlyBudget | null,
-    error: null,
-  };
-}
+/** DB amount(integer)에 담을 수 있는 범위 안에서 정한 상한 */
+export const MAX_MONTHLY_BUDGET = 2_000_000_000;
 
 /** 저장된 월 예산 전체 (최신 월 위) */
 export async function loadMonthlyBudgets(): Promise<{
@@ -53,7 +35,7 @@ export async function saveMonthlyBudget(
   amount: number,
 ): Promise<{ budget: MonthlyBudget | null; error: string | null }> {
   const rounded = Math.round(amount);
-  if (!month || rounded <= 0) {
+  if (!month || !(rounded > 0) || rounded > MAX_MONTHLY_BUDGET) {
     return { budget: null, error: "올바른 예산 금액을 입력해 주세요." };
   }
 
