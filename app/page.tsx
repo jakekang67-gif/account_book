@@ -506,6 +506,11 @@ export default function Home() {
   const [todayMax, setTodayMax] = useState("");
   /** 달력 탭에서 보는 월 */
   const [calendarMonth, setCalendarMonth] = useState("");
+  /** 달이 바뀌는 순간 무엇을 보고 있었는지 타이머에서 읽기 위한 값 */
+  const monthViewRef = useRef({ currentMonth, tab, purchaseSheetOpen });
+  useEffect(() => {
+    monthViewRef.current = { currentMonth, tab, purchaseSheetOpen };
+  }, [currentMonth, tab, purchaseSheetOpen]);
 
   // 미래 날짜·(정기만) 오전 10시 미도래 건은 합계·차트·지출 내역에서 제외
   const occurredExpenses = useMemo(() => {
@@ -635,16 +640,34 @@ export default function Home() {
     }
   }, [tab, calendarMonth, currentMonth]);
 
-  // 오전 10시 경계 지나면 정기 반영 기준일·목록을 다시 맞춤
+  // 오늘 날짜·이번 달·정기 반영 기준일(오전 10시)을 1분마다, 앱에 돌아올 때 다시 맞춤
   useEffect(() => {
-    const tick = () => {
+    const tick = (returned: boolean) => {
       const next = koreaRecurringReflectDate();
       setRecurringReflectDate((prev) => (prev === next ? prev : next));
-      setTodayMax(koreaToday());
+      const today = koreaToday();
+      setTodayMax(today);
+
+      const month = today.slice(0, 7);
+      const view = monthViewRef.current;
+      const previous = view.currentMonth;
+      if (!previous || previous === month) return;
+      setCurrentMonth(month);
+      // 달력을 보던 중이면 그대로 두고, 아니면 이번 달을 가리키던 달력만 새 달로.
+      // 앱에 돌아온 경우는 채팅 탭으로 옮겨지므로 보던 중으로 치지 않음
+      if (returned || view.tab !== "calendar") {
+        setCalendarMonth((prev) => (prev === previous ? month : prev));
+      }
+      // 열어 둔 지출 내역은 보던 달로 고정 (닫으면 새 달)
+      if (view.purchaseSheetOpen) {
+        setMonthlyDetail(
+          (prev) => prev ?? { month: previous, kind: "expense" },
+        );
+      }
     };
-    const id = window.setInterval(tick, 60_000);
+    const id = window.setInterval(() => tick(false), 60_000);
     function onVisible() {
-      if (document.visibilityState === "visible") tick();
+      if (document.visibilityState === "visible") tick(true);
     }
     document.addEventListener("visibilitychange", onVisible);
     return () => {
